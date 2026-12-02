@@ -1,0 +1,58 @@
+pub mod macos;
+pub mod steam;
+#[cfg(windows)]
+pub mod windows;
+
+use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub const INCURSION_RED_RIVER_APP_ID: u32 = 2116120;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameInstall {
+    pub game_root: PathBuf,
+    pub project_dir: PathBuf,
+    pub paks_dir: PathBuf,
+    pub mods_dir: PathBuf,
+    pub logic_mods_dir: PathBuf,
+    pub ue4ss_dir: PathBuf,
+    pub steam_build_id: Option<String>,
+}
+
+#[derive(Debug, Error)]
+pub enum PlatformError {
+    #[error("failed to parse Steam file: {0}")]
+    ParseError(String),
+    #[error("game installation not found: {0}")]
+    GameNotFound(String),
+    #[error("project subfolder not found under game root: {0}")]
+    ProjectSubfolderNotFound(PathBuf),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub trait GamePlatform: Send + Sync {
+    fn discover_game(&self) -> Result<GameInstall, PlatformError>;
+
+    fn resolve_game_install(&self, game_root: &Path) -> Result<GameInstall, PlatformError> {
+        let build_id = self.read_steam_build_id(game_root)?;
+        steam::build_game_install(game_root, build_id)
+    }
+
+    fn read_steam_build_id(&self, game_root: &Path) -> Result<Option<String>, PlatformError> {
+        steam::read_build_id_for_game_root(game_root, INCURSION_RED_RIVER_APP_ID)
+    }
+}
+
+#[cfg(windows)]
+pub fn current_platform() -> Box<dyn GamePlatform> {
+    Box::new(windows::WindowsPlatform)
+}
+
+#[cfg(not(windows))]
+pub fn current_platform() -> Box<dyn GamePlatform> {
+    Box::new(macos::MacOsPlatform::new(
+        macos::MacOsPlatform::default_sandbox_root(),
+    ))
+}
