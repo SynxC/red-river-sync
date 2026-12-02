@@ -1,0 +1,142 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::ledger::DeploymentLedger;
+use crate::platform::GameInstall;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarantineReport {
+    pub backup_dir: PathBuf,
+    pub quarantined_files: Vec<PathBuf>,
+}
+
+#[derive(Debug, Error)]
+pub enum QuarantineError {
+    #[error("file path is outside game project directory: {0}")]
+    OutsideProjectDir(PathBuf),
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+}
+
+pub fn detect_unmanaged_files(
+    install: &GameInstall,
+    ledger: &DeploymentLedger,
+) -> Result<Vec<PathBuf>, QuarantineError> {
+    let scan_roots = [&install.mods_dir, &install.logic_mods_dir, &install.ue4ss_dir];
+    let mut unmanaged = Vec::new();
+
+    for root in scan_roots {
+        if !root.exists() {
+            continue;
+        }
+        collect_unmanaged_recursive(root, &install.project_dir, ledger, &mut unmanaged)?;
+    }
+
+    // Also check for a pre-existing UE4SS proxy DLL (Binaries/Win64/dwmapi.dll)
+    if let Some(win64_dir) = install.ue4ss_dir.parent() {
+        let proxy_dll = win64_dir.join("dwmapi.dll");
+        if proxy_dll.is_file() {
+            let rel = proxy_dll
+                .strip_prefix(&install.project_dir)
+                .map_err(|_| QuarantineError::OutsideProjectDir(proxy_dll.clone()))?;
+            if !ledger.contains_rel_path(rel) {
+                unmanaged.push(rel.to_path_buf());
+            }
+        }
+    }
+
+    unmanaged.sort();
+    Ok(unmanaged)
+}
+
+pub fn quarantine_unmanaged_files(
+    install: &GameInstall,
+    ledger: &DeploymentLedger,
+    backup_root: &Path,
+) -> Result<QuarantineReport, QuarantineError> {
+    let unmanaged = detect_unmanaged_files(install, ledger)?;
+    if unmanaged.is_empty() {
+        return Ok(QuarantineReport {
+            backup_dir: backup_root.to_path_buf(),
+            quarantined_files: Vec::new(),
+        });
+    }
+
+    let mut quarantined = Vec::with_capacity(unmanaged.len());
+    for rel_path in unmanaged {
+        let src = install.project_dir.join(&rel_path);
+        let dst = backup_root.join(&rel_path);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        move_file(&src, &dst)?;
+        quarantined.push(rel_path);
+    }
+
+    for root in [&install.mods_dir, &install.logic_mods_dir, &install.ue4ss_dir] {
+        if root.exists() {
+            prune_empty_subdirs(root)?;
+        }
+    }
+
+    Ok(QuarantineReport {
+        backup_dir: backup_root.to_path_buf(),
+        quarantined_files: quarantined,
+    })
+}
+
+fn move_file(src: &Path, dst: &Path) -> io::Result<()> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+            fs::copy(src, dst)?;
+            fs::remove_file(src)?;
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn prune_empty_subdirs(root: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            prune_empty_subdirs(&path)?;
+            if fs::read_dir(&path)?.next().is_none() {
+                fs::remove_dir(&path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_unmanaged_recursive(
+    dir: &Path,
+    project_dir: &Path,
+    ledger: &DeploymentLedger,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), QuarantineError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+
+        if file_type.is_dir() {
+            collect_unmanaged_recursive(&path, project_dir, ledger, out)?;
+        } else if file_type.is_file() {
+            let rel = path
+                .strip_prefix(project_dir)
+                .map_err(|_| QuarantineError::OutsideProjectDir(path.clone()))?;
+            if !ledger.contains_rel_path(rel) {
+                out.push(rel.to_path_buf());
+            }
+        }
+    }
+
+    Ok(())
+}

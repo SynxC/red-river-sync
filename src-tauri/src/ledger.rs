@@ -1,0 +1,111 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub const LEDGER_SCHEMA_VERSION: u32 = 1;
+
+static LEDGER_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeployedFile {
+    pub mod_id: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeploymentLedger {
+    pub schema_version: u32,
+    pub vanilla_mode: bool,
+    pub merge_fingerprint: Option<String>,
+    /// Map of forward-slash normalized paths relative to `GameInstall.project_dir`
+    /// to their deployment metadata.
+    pub files: BTreeMap<String, DeployedFile>,
+}
+
+impl Default for DeploymentLedger {
+    fn default() -> Self {
+        Self {
+            schema_version: LEDGER_SCHEMA_VERSION,
+            vanilla_mode: false,
+            merge_fingerprint: None,
+            files: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum LedgerError {
+    #[error("failed to parse deployment ledger: {0}")]
+    Parse(#[from] serde_json::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+}
+
+pub fn normalize_rel_path(path: impl AsRef<Path>) -> String {
+    let normalized = path.as_ref().to_string_lossy().replace('\\', "/");
+    normalized
+        .strip_prefix("./")
+        .unwrap_or(&normalized)
+        .to_string()
+}
+
+impl DeploymentLedger {
+    pub fn load(path: &Path) -> Result<Self, LedgerError> {
+        match fs::read_to_string(path) {
+            Ok(contents) => Ok(serde_json::from_str(&contents)?),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(LedgerError::Io(err)),
+        }
+    }
+
+    pub fn record_file(&mut self, rel_path: impl AsRef<Path>, entry: DeployedFile) {
+        self.files.insert(normalize_rel_path(rel_path), entry);
+    }
+
+    pub fn contains_rel_path(&self, rel_path: impl AsRef<Path>) -> bool {
+        self.files.contains_key(&normalize_rel_path(rel_path))
+    }
+
+    pub fn save_atomic(&self, path: &Path) -> Result<(), LedgerError> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+
+        let serialized = serde_json::to_vec_pretty(self)?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("ledger.json");
+        let counter = LEDGER_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_path = parent.join(format!(
+            ".{file_name}.tmp-{}-{counter}",
+            std::process::id()
+        ));
+
+        let write_result = (|| -> io::Result<()> {
+            let mut file = File::create(&temp_path)?;
+            file.write_all(&serialized)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&temp_path);
+            return Err(LedgerError::Io(err));
+        }
+
+        if let Err(err) = fs::rename(&temp_path, path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(LedgerError::Io(err));
+        }
+
+        Ok(())
+    }
+}
