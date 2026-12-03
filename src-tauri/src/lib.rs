@@ -5,6 +5,7 @@ pub mod intake;
 pub mod layout;
 pub mod ledger;
 pub mod manifest;
+pub mod merger;
 pub mod mods_txt;
 pub mod nexus;
 pub mod nxm;

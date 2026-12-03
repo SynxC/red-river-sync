@@ -110,6 +110,10 @@ impl DeploymentLedger {
         self.files.contains_key(&normalize_rel_path(rel_path))
     }
 
+    pub fn remove_files_for_mod(&mut self, mod_id: &str) {
+        self.files.retain(|_, entry| entry.mod_id != mod_id);
+    }
+
     pub fn save_atomic(&self, path: &Path) -> Result<(), LedgerError> {
         let parent = path
             .parent()
