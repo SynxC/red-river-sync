@@ -16,6 +16,10 @@ use crate::deploy::{deploy_synced_config, ConfigDeployOutcome};
 use crate::diff::{diff_against_game_install, SyncReport};
 use crate::github::GitHubFetcher;
 use crate::intake::{ingest_dropped_archive, stage_and_deploy_mod, IntakeResult};
+use crate::launch::{
+    evaluate_launch_preflight, launch_game as platform_launch_game, LaunchGameResult,
+    LaunchPreflightReport,
+};
 use crate::layout::AppDataLayout;
 use crate::ledger::{normalize_rel_path, DeployedMod, DeploymentLedger};
 use crate::manifest::SquadPackManifest;
@@ -677,4 +681,172 @@ pub async fn export_squad_pack(
     })
     .await
     .map_err(|err| format!("Squad Pack export task failed: {err}"))?
+}
+
+#[tauri::command]
+pub fn check_launch_preflight(
+    app: AppHandle,
+    manifest: Option<SquadPackManifest>,
+) -> Result<LaunchPreflightReport, String> {
+    let layout = app_data_layout(&app)?;
+    let ledger =
+        DeploymentLedger::load(&layout.ledger_path()).map_err(|err| err.to_string())?;
+
+    if ledger.vanilla_mode {
+        return Ok(evaluate_launch_preflight(None, true));
+    }
+
+    let Some(manifest) = manifest else {
+        return Ok(evaluate_launch_preflight(None, false));
+    };
+
+    let settings = AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
+    let install = resolve_install_for_settings(&settings)?;
+    let expected_fp = compute_merge_fingerprint(&manifest);
+    let report =
+        diff_against_game_install(&manifest, &ledger, &install, expected_fp.as_deref())
+            .map_err(|err| err.to_string())?;
+
+    Ok(evaluate_launch_preflight(Some(&report), ledger.vanilla_mode))
+}
+
+#[tauri::command]
+pub fn launch_game() -> Result<LaunchGameResult, String> {
+    platform_launch_game().map_err(|err| format!("failed to launch Incursion Red River: {err}"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AppUpdateCheckResult {
+    UpToDate {
+        current_version: String,
+    },
+    UpdateAvailable {
+        current_version: String,
+        version: String,
+        date: Option<String>,
+        body: Option<String>,
+    },
+    Unconfigured {
+        current_version: String,
+        reason: String,
+    },
+}
+
+fn updater_config_issue(app: &AppHandle) -> Option<String> {
+    let updater_cfg = app.config().plugins.0.get("updater")?;
+    let pubkey = updater_cfg
+        .get("pubkey")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    if pubkey.is_empty() || pubkey.starts_with("REPLACE_") {
+        return Some(
+            "Auto-updater signing public key is not configured for this development build."
+                .to_string(),
+        );
+    }
+
+    let has_placeholder_endpoint = updater_cfg
+        .get("endpoints")
+        .and_then(|v| v.as_array())
+        .is_some_and(|endpoints| {
+            endpoints.iter().any(|endpoint| {
+                endpoint
+                    .as_str()
+                    .is_some_and(|url| url.contains("OWNER/red-river-sync"))
+            })
+        });
+    if has_placeholder_endpoint {
+        return Some(
+            "Auto-updater GitHub Releases endpoint is still set to the placeholder repository."
+                .to_string(),
+        );
+    }
+
+    None
+}
+
+#[tauri::command]
+pub fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateCheckResult, String> {
+    let current_version = app.package_info().version.to_string();
+
+    if let Some(reason) = updater_config_issue(&app) {
+        return Ok(AppUpdateCheckResult::Unconfigured {
+            current_version,
+            reason,
+        });
+    }
+
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_updater::UpdaterExt;
+
+        let updater = match app.updater() {
+            Ok(updater) => updater,
+            Err(err) => {
+                return Ok(AppUpdateCheckResult::Unconfigured {
+                    current_version,
+                    reason: format!("Updater is unavailable in this build: {err}"),
+                });
+            }
+        };
+
+        match updater.check().await {
+            Ok(Some(update)) => Ok(AppUpdateCheckResult::UpdateAvailable {
+                current_version,
+                version: update.version,
+                date: update.date.map(|d| d.to_string()),
+                body: update.body,
+            }),
+            Ok(None) => Ok(AppUpdateCheckResult::UpToDate { current_version }),
+            Err(err) => Err(format!("Failed to check for updates: {err}")),
+        }
+    }
+
+    #[cfg(not(desktop))]
+    {
+        Ok(AppUpdateCheckResult::Unconfigured {
+            current_version,
+            reason: "Auto-updater is only supported on desktop platforms.".to_string(),
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn download_and_install_update(app: AppHandle) -> Result<(), String> {
+    if let Some(reason) = updater_config_issue(&app) {
+        return Err(reason);
+    }
+
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_updater::UpdaterExt;
+
+        let updater = app
+            .updater()
+            .map_err(|err| format!("Updater is unavailable in this build: {err}"))?;
+        let update = updater
+            .check()
+            .await
+            .map_err(|err| format!("Failed to check for updates: {err}"))?
+            .ok_or_else(|| "No application update is currently available.".to_string())?;
+
+        update
+            .download_and_install(|_chunk_len, _content_len| {}, || {})
+            .await
+            .map_err(|err| format!("Failed to download and install update: {err}"))?;
+
+        app.restart();
+    }
+
+    #[cfg(not(desktop))]
+    {
+        Err("Auto-updater is only supported on desktop platforms.".to_string())
+    }
 }

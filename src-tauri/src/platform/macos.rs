@@ -47,4 +47,9 @@ impl GamePlatform for MacOsPlatform {
     fn discover_game(&self) -> Result<GameInstall, PlatformError> {
         create_mock_game_dir(&self.sandbox_root)
     }
+
+    fn launch_steam_url(&self, url: &str) -> Result<bool, PlatformError> {
+        eprintln!("[red-river-sync] mock sandbox Steam launch: {url}");
+        Ok(true)
+    }
 }

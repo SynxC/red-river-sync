@@ -72,3 +72,21 @@ export interface ModsTxtSnapshot {
   path: string;
   entries: ModsTxtEntry[];
 }
+
+export type AppUpdateCheckResult =
+  | {
+      status: "up_to_date";
+      current_version: string;
+    }
+  | {
+      status: "update_available";
+      current_version: string;
+      version: string;
+      date: string | null;
+      body: string | null;
+    }
+  | {
+      status: "unconfigured";
+      current_version: string;
+      reason: string;
+    };

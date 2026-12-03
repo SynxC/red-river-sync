@@ -43,6 +43,15 @@ pub trait GamePlatform: Send + Sync {
     fn read_steam_build_id(&self, game_root: &Path) -> Result<Option<String>, PlatformError> {
         steam::read_build_id_for_game_root(game_root, INCURSION_RED_RIVER_APP_ID)
     }
+
+    /// Launches a `steam://` URL on the current platform.
+    ///
+    /// Returns `Ok(false)` when handed off to the real OS/Steam handler, or
+    /// `Ok(true)` when simulated in a mock dev sandbox (e.g. macOS).
+    fn launch_steam_url(&self, url: &str) -> Result<bool, PlatformError> {
+        open_external_url(url)?;
+        Ok(false)
+    }
 }
 
 #[cfg(windows)]

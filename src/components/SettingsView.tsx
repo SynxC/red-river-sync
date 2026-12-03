@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
+  Download,
   ExternalLink,
   FolderSearch,
+  Info,
   KeyRound,
   Link2,
   RefreshCw,
@@ -27,6 +29,10 @@ export function SettingsView() {
   const nexusValidation = useAppStore((s) => s.nexusValidation);
   const verifyingNexusKey = useAppStore((s) => s.verifyingNexusKey);
   const busyAction = useAppStore((s) => s.busyAction);
+  const appVersion = useAppStore((s) => s.appVersion);
+  const updateCheckResult = useAppStore((s) => s.updateCheckResult);
+  const checkingAppUpdate = useAppStore((s) => s.checkingAppUpdate);
+  const installingAppUpdate = useAppStore((s) => s.installingAppUpdate);
 
   const saveSettings = useAppStore((s) => s.saveSettings);
   const redetectGameInstall = useAppStore((s) => s.redetectGameInstall);
@@ -36,6 +42,10 @@ export function SettingsView() {
   const refreshDotnetStatus = useAppStore((s) => s.refreshDotnetStatus);
   const refreshSquadPack = useAppStore((s) => s.refreshSquadPack);
   const openExternal = useAppStore((s) => s.openExternal);
+  const checkAppUpdate = useAppStore((s) => s.checkAppUpdate);
+  const downloadAndInstallUpdate = useAppStore(
+    (s) => s.downloadAndInstallUpdate,
+  );
 
   const [gamePath, setGamePath] = useState(settings.game_path_override ?? "");
   const [nexusKey, setNexusKey] = useState(settings.nexus_api_key ?? "");
@@ -492,6 +502,94 @@ export function SettingsView() {
             <span className="w-4 h-4 rounded-full bg-white shadow" />
           </span>
         </button>
+      </section>
+
+      {/* 7. App Updates */}
+      <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2.5">
+              <Download className="w-4 h-4 text-emerald-400" />
+              <h2 className="text-sm font-semibold text-white">App Updates</h2>
+              <span className="px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/10 font-mono-tech text-[11px] text-zinc-300">
+                v{appVersion ?? "0.1.0"}
+              </span>
+            </div>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Signed releases are checked against GitHub Releases (
+              <span className="font-mono-tech text-zinc-300">latest.json</span>
+              ) via{" "}
+              <span className="font-mono-tech text-zinc-300">
+                tauri-plugin-updater
+              </span>
+              .
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={checkingAppUpdate || installingAppUpdate}
+            onClick={() => void checkAppUpdate()}
+            className="px-3.5 py-2 rounded-xl border border-white/10 text-xs text-zinc-200 hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${checkingAppUpdate ? "animate-spin" : ""}`}
+            />
+            <span>
+              {checkingAppUpdate ? "Checking..." : "Check for Updates"}
+            </span>
+          </button>
+        </div>
+
+        {updateCheckResult?.status === "update_available" && (
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.07] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Red River Sync v{updateCheckResult.version} is available
+                </span>
+              </div>
+              {updateCheckResult.body && (
+                <p className="text-xs text-zinc-300 leading-relaxed whitespace-pre-line">
+                  {updateCheckResult.body}
+                </p>
+              )}
+              {updateCheckResult.date && (
+                <div className="font-mono-tech text-[11px] text-zinc-500">
+                  Published {updateCheckResult.date}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={installingAppUpdate}
+              onClick={() => void downloadAndInstallUpdate()}
+              className="px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-zinc-950 font-semibold text-xs transition cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              {installingAppUpdate
+                ? "Downloading & Installing..."
+                : "Download & Restart"}
+            </button>
+          </div>
+        )}
+
+        {updateCheckResult?.status === "up_to_date" && (
+          <div className="rounded-xl bg-emerald-500/[0.06] border border-emerald-500/20 px-4 py-3 text-xs text-emerald-300 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>
+              Red River Sync v{updateCheckResult.current_version} is up to date.
+            </span>
+          </div>
+        )}
+
+        {updateCheckResult?.status === "unconfigured" && (
+          <div className="rounded-xl bg-sky-500/[0.06] border border-sky-500/20 px-4 py-3 text-xs text-sky-200 flex items-start gap-2">
+            <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+            <span>{updateCheckResult.reason}</span>
+          </div>
+        )}
       </section>
     </form>
   );

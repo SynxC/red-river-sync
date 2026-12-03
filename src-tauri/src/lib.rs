@@ -4,6 +4,7 @@ pub mod deploy;
 pub mod diff;
 pub mod github;
 pub mod intake;
+pub mod launch;
 pub mod layout;
 pub mod ledger;
 pub mod manifest;
@@ -73,15 +74,18 @@ pub fn run() {
     // to the running instance (per Tauri v2 docs & ADR 0003).
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            focus_main_window(app);
-            emit_nxm_urls(app, &args);
-        }));
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+                focus_main_window(app);
+                emit_nxm_urls(app, &args);
+            }))
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
 
     builder
         .manage(PendingNxmLinks::default())
         .manage(commands::DevNxmRegistryState::default())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -153,7 +157,12 @@ pub fn run() {
             commands::set_vanilla_mode,
             commands::open_external_url,
             commands::check_curator_updates,
-            commands::export_squad_pack
+            commands::export_squad_pack,
+            commands::check_launch_preflight,
+            commands::launch_game,
+            commands::get_app_version,
+            commands::check_app_update,
+            commands::download_and_install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Red River Sync");

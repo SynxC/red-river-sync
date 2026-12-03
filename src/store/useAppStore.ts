@@ -4,12 +4,14 @@ import { isTauriRuntime, tauriApi } from "../lib/tauri";
 import {
   SETTINGS_SCHEMA_VERSION,
   type AppSettings,
+  type AppUpdateCheckResult,
   type CuratorUpdateReport,
   type DeployedMod,
   type DotnetRuntimeStatus,
   type ExportSquadPackReport,
   type ExportSquadPackRequest,
   type GameInstall,
+  type LaunchPreflightReport,
   type ModsTxtSnapshot,
   type NexusUserValidation,
   type NxmLink,
@@ -79,6 +81,14 @@ interface AppState {
   lastExportReport: ExportSquadPackReport | null;
   exportingSquadPack: boolean;
 
+  launchPreflight: LaunchPreflightReport | null;
+  launchingGame: boolean;
+
+  appVersion: string | null;
+  updateCheckResult: AppUpdateCheckResult | null;
+  checkingAppUpdate: boolean;
+  installingAppUpdate: boolean;
+
   toasts: ToastMessage[];
 
   setActiveTab: (tab: NavTab) => void;
@@ -113,6 +123,13 @@ interface AppState {
   exportSquadPack: (
     request: ExportSquadPackRequest,
   ) => Promise<ExportSquadPackReport | null>;
+
+  requestLaunchGame: () => Promise<void>;
+  confirmLaunchGame: () => Promise<void>;
+  dismissLaunchPreflight: () => void;
+
+  checkAppUpdate: () => Promise<void>;
+  downloadAndInstallUpdate: () => Promise<void>;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -146,6 +163,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   lastExportReport: null,
   exportingSquadPack: false,
 
+  launchPreflight: null,
+  launchingGame: false,
+
+  appVersion: null,
+  updateCheckResult: null,
+  checkingAppUpdate: false,
+  installingAppUpdate: false,
+
   toasts: [],
 
   setActiveTab: (tab) => set({ activeTab: tab }),
@@ -175,6 +200,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!isTauriRuntime()) {
       set({
         initializing: false,
+        appVersion: "0.1.0",
         platform: { os: "web", is_mock_sandbox: true },
         dotnetStatus: {
           installed: true,
@@ -188,14 +214,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ initializing: true, lastError: null });
     try {
-      const [platform, settings, dotnetStatus, nxmStatus, vanillaMode] =
-        await Promise.all([
-          tauriApi.getPlatformInfo(),
-          tauriApi.loadSettings(),
-          tauriApi.checkDotnetRuntime().catch(() => null),
-          tauriApi.getNxmHandlerStatus().catch(() => null),
-          tauriApi.getVanillaMode().catch(() => false),
-        ]);
+      const [
+        platform,
+        settings,
+        dotnetStatus,
+        nxmStatus,
+        vanillaMode,
+        appVersion,
+      ] = await Promise.all([
+        tauriApi.getPlatformInfo(),
+        tauriApi.loadSettings(),
+        tauriApi.checkDotnetRuntime().catch(() => null),
+        tauriApi.getNxmHandlerStatus().catch(() => null),
+        tauriApi.getVanillaMode().catch(() => false),
+        tauriApi.getAppVersion().catch(() => null),
+      ]);
 
       set({
         platform,
@@ -203,6 +236,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         dotnetStatus,
         nxmStatus,
         vanillaMode,
+        appVersion,
       });
 
       try {
@@ -701,6 +735,112 @@ export const useAppStore = create<AppState>((set, get) => ({
       return null;
     } finally {
       set({ exportingSquadPack: false });
+    }
+  },
+
+  requestLaunchGame: async () => {
+    if (!isTauriRuntime()) {
+      get().pushToast(
+        "info",
+        "Simulated Steam launch (steam://rungameid/2116120).",
+      );
+      return;
+    }
+    set({ launchingGame: true, lastError: null });
+    try {
+      const preflight = await tauriApi.checkLaunchPreflight(get().manifest);
+      if (preflight.can_launch_cleanly) {
+        const result = await tauriApi.launchGame();
+        get().pushToast(result.simulated ? "info" : "success", result.message);
+      } else {
+        set({ launchPreflight: preflight });
+      }
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ launchingGame: false });
+    }
+  },
+
+  confirmLaunchGame: async () => {
+    set({ launchPreflight: null });
+    if (!isTauriRuntime()) {
+      get().pushToast(
+        "info",
+        "Simulated Steam launch (steam://rungameid/2116120).",
+      );
+      return;
+    }
+    set({ launchingGame: true, lastError: null });
+    try {
+      const result = await tauriApi.launchGame();
+      get().pushToast(result.simulated ? "info" : "success", result.message);
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ launchingGame: false });
+    }
+  },
+
+  dismissLaunchPreflight: () => set({ launchPreflight: null }),
+
+  checkAppUpdate: async () => {
+    if (!isTauriRuntime()) {
+      set({
+        updateCheckResult: {
+          status: "unconfigured",
+          current_version: get().appVersion ?? "0.1.0",
+          reason:
+            "Auto-updater checks are only available inside the Tauri desktop app.",
+        },
+      });
+      return;
+    }
+
+    set({ checkingAppUpdate: true, lastError: null });
+    try {
+      const result = await tauriApi.checkAppUpdate();
+      set({
+        updateCheckResult: result,
+        appVersion: result.current_version,
+      });
+      if (result.status === "update_available") {
+        get().pushToast(
+          "info",
+          `Red River Sync v${result.version} is available.`,
+        );
+      } else if (result.status === "up_to_date") {
+        get().pushToast(
+          "success",
+          `Red River Sync v${result.current_version} is up to date.`,
+        );
+      } else {
+        get().pushToast("info", result.reason);
+      }
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ checkingAppUpdate: false });
+    }
+  },
+
+  downloadAndInstallUpdate: async () => {
+    if (!isTauriRuntime()) return;
+    set({ installingAppUpdate: true, lastError: null });
+    try {
+      await tauriApi.downloadAndInstallUpdate();
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ installingAppUpdate: false });
     }
   },
 }));

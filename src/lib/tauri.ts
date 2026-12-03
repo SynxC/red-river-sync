@@ -5,6 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   NXM_LINK_RECEIVED_EVENT,
   type AppSettings,
+  type AppUpdateCheckResult,
   type ConfigSyncReport,
   type CuratorUpdateReport,
   type DotnetRuntimeStatus,
@@ -12,6 +13,8 @@ import {
   type ExportSquadPackRequest,
   type GameInstall,
   type IntakeResult,
+  type LaunchGameResult,
+  type LaunchPreflightReport,
   type MergeRunReport,
   type ModsTxtSnapshot,
   type NexusUserValidation,
@@ -165,6 +168,30 @@ export const tauriApi = {
       manifest,
       request,
     });
+  },
+
+  checkLaunchPreflight(
+    manifest: SquadPackManifest | null,
+  ): Promise<LaunchPreflightReport> {
+    return invoke<LaunchPreflightReport>("check_launch_preflight", {
+      manifest,
+    });
+  },
+
+  launchGame(): Promise<LaunchGameResult> {
+    return invoke<LaunchGameResult>("launch_game");
+  },
+
+  getAppVersion(): Promise<string> {
+    return invoke<string>("get_app_version");
+  },
+
+  checkAppUpdate(): Promise<AppUpdateCheckResult> {
+    return invoke<AppUpdateCheckResult>("check_app_update");
+  },
+
+  downloadAndInstallUpdate(): Promise<void> {
+    return invoke<void>("download_and_install_update");
   },
 
   onNxmLinkReceived(handler: (link: NxmLink) => void): Promise<UnlistenFn> {

@@ -1,0 +1,201 @@
+use serde::{Deserialize, Serialize};
+
+use crate::diff::SyncReport;
+use crate::platform::{current_platform, GamePlatform, PlatformError, INCURSION_RED_RIVER_APP_ID};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchWarningKind {
+    MissingMods,
+    OutdatedMods,
+    ConfigDrift,
+    MergeRequired,
+    BuildMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchWarning {
+    pub kind: LaunchWarningKind,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchPreflightReport {
+    pub can_launch_cleanly: bool,
+    pub vanilla_mode: bool,
+    pub launch_url: String,
+    pub warnings: Vec<LaunchWarning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchGameResult {
+    pub launch_url: String,
+    pub simulated: bool,
+    pub message: String,
+}
+
+pub fn steam_launch_url(app_id: u32) -> String {
+    format!("steam://rungameid/{app_id}")
+}
+
+pub fn incursion_red_river_launch_url() -> String {
+    steam_launch_url(INCURSION_RED_RIVER_APP_ID)
+}
+
+fn summarize_names(names: &[String], max_shown: usize) -> String {
+    if names.len() <= max_shown {
+        names.join(", ")
+    } else {
+        let shown = names[..max_shown].join(", ");
+        format!("{shown}, and {} more", names.len() - max_shown)
+    }
+}
+
+/// Pure pre-flight evaluator for launching *Incursion Red River*.
+///
+/// Clean when **Vanilla Mode** is active, when no **Squad Pack** is loaded,
+/// or when `SyncReport.is_clean` is true. Otherwise emits soft warnings for
+/// missing/outdated **Mod Entries**, drifted **Synced Configs**, stale
+/// **Merge Fingerprint**, and Steam build mismatches.
+pub fn evaluate_launch_preflight(
+    sync_report: Option<&SyncReport>,
+    vanilla_mode: bool,
+) -> LaunchPreflightReport {
+    let launch_url = incursion_red_river_launch_url();
+    let effective_vanilla = vanilla_mode || sync_report.is_some_and(|report| report.vanilla_mode);
+
+    if effective_vanilla {
+        return LaunchPreflightReport {
+            can_launch_cleanly: true,
+            vanilla_mode: true,
+            launch_url,
+            warnings: Vec::new(),
+        };
+    }
+
+    let Some(report) = sync_report else {
+        return LaunchPreflightReport {
+            can_launch_cleanly: true,
+            vanilla_mode: false,
+            launch_url,
+            warnings: Vec::new(),
+        };
+    };
+
+    if report.is_clean {
+        return LaunchPreflightReport {
+            can_launch_cleanly: true,
+            vanilla_mode: false,
+            launch_url,
+            warnings: Vec::new(),
+        };
+    }
+
+    let mut warnings = Vec::new();
+
+    if !report.missing_mods.is_empty() {
+        let count = report.missing_mods.len();
+        let names: Vec<String> = report.missing_mods.iter().map(|m| m.name.clone()).collect();
+        warnings.push(LaunchWarning {
+            kind: LaunchWarningKind::MissingMods,
+            title: format!(
+                "{count} missing Mod {}",
+                if count == 1 { "Entry" } else { "Entries" }
+            ),
+            detail: format!(
+                "Not installed yet: {}.",
+                summarize_names(&names, 3)
+            ),
+        });
+    }
+
+    if !report.outdated_mods.is_empty() {
+        let count = report.outdated_mods.len();
+        let names: Vec<String> = report.outdated_mods.iter().map(|m| m.name.clone()).collect();
+        warnings.push(LaunchWarning {
+            kind: LaunchWarningKind::OutdatedMods,
+            title: format!(
+                "{count} outdated Mod {}",
+                if count == 1 { "Entry" } else { "Entries" }
+            ),
+            detail: format!(
+                "Version or hash mismatch: {}.",
+                summarize_names(&names, 3)
+            ),
+        });
+    }
+
+    if !report.config_drifts.is_empty() {
+        let count = report.config_drifts.len();
+        let paths: Vec<String> = report
+            .config_drifts
+            .iter()
+            .map(|c| c.target_rel_path.clone())
+            .collect();
+        warnings.push(LaunchWarning {
+            kind: LaunchWarningKind::ConfigDrift,
+            title: format!(
+                "{count} drifted Synced Config{}",
+                if count == 1 { "" } else { "s" }
+            ),
+            detail: format!(
+                "Out of sync with Squad Pack: {}.",
+                summarize_names(&paths, 2)
+            ),
+        });
+    }
+
+    if report.merge_required {
+        warnings.push(LaunchWarning {
+            kind: LaunchWarningKind::MergeRequired,
+            title: "Stale Merge Fingerprint".to_string(),
+            detail: "Active Merge Inputs changed since the last merge. Run IRR Mod Merger to refresh pakchunk999-irrmm_P.".to_string(),
+        });
+    }
+
+    if let Some(ref mismatch) = report.build_mismatch {
+        let local = mismatch
+            .installed_build_id
+            .as_deref()
+            .unwrap_or("unknown");
+        warnings.push(LaunchWarning {
+            kind: LaunchWarningKind::BuildMismatch,
+            title: "Steam Build Mismatch".to_string(),
+            detail: format!(
+                "Local Steam build is {local}, while this Squad Pack was tested against build {}.",
+                mismatch.tested_build_id
+            ),
+        });
+    }
+
+    LaunchPreflightReport {
+        can_launch_cleanly: warnings.is_empty(),
+        vanilla_mode: false,
+        launch_url,
+        warnings,
+    }
+}
+
+pub fn launch_game_with_platform(
+    platform: &dyn GamePlatform,
+) -> Result<LaunchGameResult, PlatformError> {
+    let launch_url = incursion_red_river_launch_url();
+    let simulated = platform.launch_steam_url(&launch_url)?;
+    let message = if simulated {
+        format!("Simulated Steam launch in dev sandbox ({launch_url}).")
+    } else {
+        format!("Launched Incursion Red River via Steam ({launch_url}).")
+    };
+
+    Ok(LaunchGameResult {
+        launch_url,
+        simulated,
+        message,
+    })
+}
+
+pub fn launch_game() -> Result<LaunchGameResult, PlatformError> {
+    let platform = current_platform();
+    launch_game_with_platform(platform.as_ref())
+}
