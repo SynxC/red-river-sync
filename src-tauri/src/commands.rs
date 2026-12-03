@@ -8,6 +8,10 @@ use reqwest::header::USER_AGENT;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State, Url};
 
+use crate::curator::{
+    check_squad_pack_updates, export_squad_pack as run_export_squad_pack, CuratorUpdateReport,
+    ExportSquadPackReport, ExportSquadPackRequest,
+};
 use crate::deploy::{deploy_synced_config, ConfigDeployOutcome};
 use crate::diff::{diff_against_game_install, SyncReport};
 use crate::github::GitHubFetcher;
@@ -639,4 +643,38 @@ pub fn set_vanilla_mode(app: AppHandle, enabled: bool) -> Result<VanillaReport, 
 pub fn open_external_url(url: String) -> Result<(), String> {
     let parsed = validate_external_url(&url)?;
     platform_open_url(parsed.as_str()).map_err(|err| format!("failed to open URL: {err}"))
+}
+
+#[tauri::command]
+pub async fn check_curator_updates(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+) -> Result<CuratorUpdateReport, String> {
+    let layout = app_data_layout(&app)?;
+    let settings = AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
+    let api_key = settings
+        .nexus_api_key
+        .clone()
+        .filter(|k| !k.trim().is_empty())
+        .ok_or_else(|| {
+            "Nexus Personal API Key is not configured in Settings. Add your key before checking Nexus updates."
+                .to_string()
+        })?;
+
+    let client = NexusClient::new(api_key).map_err(|err| err.to_string())?;
+    Ok(check_squad_pack_updates(&manifest, &client).await)
+}
+
+#[tauri::command]
+pub async fn export_squad_pack(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+    request: ExportSquadPackRequest,
+) -> Result<ExportSquadPackReport, String> {
+    let ctx = load_command_context(&app)?;
+    tokio::task::spawn_blocking(move || {
+        run_export_squad_pack(&manifest, &ctx.install, &request).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("Squad Pack export task failed: {err}"))?
 }

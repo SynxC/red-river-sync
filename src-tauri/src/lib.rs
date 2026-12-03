@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod curator;
 pub mod deploy;
 pub mod diff;
 pub mod github;
@@ -150,7 +151,9 @@ pub fn run() {
             commands::read_mods_txt,
             commands::get_vanilla_mode,
             commands::set_vanilla_mode,
-            commands::open_external_url
+            commands::open_external_url,
+            commands::check_curator_updates,
+            commands::export_squad_pack
         ])
         .run(tauri::generate_context!())
         .expect("error while running Red River Sync");

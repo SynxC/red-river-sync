@@ -135,6 +135,39 @@ pub struct NexusDownloadLinksResponse {
     pub rate_limits: NexusRateLimits,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NexusModFile {
+    pub file_id: u64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub version: String,
+    #[serde(default)]
+    pub category_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub uploaded_timestamp: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NexusModFilesResponse {
+    pub files: Vec<NexusModFile>,
+    pub rate_limits: NexusRateLimits,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawNexusModFilesResponse {
+    #[serde(default)]
+    files: Vec<NexusModFile>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NexusHttpResponse {
     pub status: u16,
@@ -317,6 +350,33 @@ impl NexusClient {
         let links: Vec<NexusDownloadLink> = serde_json::from_slice(&body)?;
 
         Ok(NexusDownloadLinksResponse { links, rate_limits })
+    }
+
+    pub async fn get_mod_files(
+        &self,
+        game_domain: &str,
+        mod_id: u64,
+    ) -> Result<NexusModFilesResponse, NexusError> {
+        let domain = game_domain.trim();
+        if domain.is_empty() || domain.contains('/') || domain.contains('\\') {
+            return Err(NexusError::InvalidRequest(format!(
+                "invalid game_domain '{game_domain}'"
+            )));
+        }
+        if mod_id == 0 {
+            return Err(NexusError::InvalidRequest(
+                "mod_id must be greater than 0".to_string(),
+            ));
+        }
+
+        let url = format!("{NEXUS_API_BASE_URL}/games/{domain}/mods/{mod_id}/files.json");
+        let (body, rate_limits) = self.get_json_bytes(&url).await?;
+        let raw: RawNexusModFilesResponse = serde_json::from_slice(&body)?;
+
+        Ok(NexusModFilesResponse {
+            files: raw.files,
+            rate_limits,
+        })
     }
 
     async fn get_json_bytes(&self, url: &str) -> Result<(Vec<u8>, NexusRateLimits), NexusError> {

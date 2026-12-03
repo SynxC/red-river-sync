@@ -4,8 +4,11 @@ import { isTauriRuntime, tauriApi } from "../lib/tauri";
 import {
   SETTINGS_SCHEMA_VERSION,
   type AppSettings,
+  type CuratorUpdateReport,
   type DeployedMod,
   type DotnetRuntimeStatus,
+  type ExportSquadPackReport,
+  type ExportSquadPackRequest,
   type GameInstall,
   type ModsTxtSnapshot,
   type NexusUserValidation,
@@ -71,6 +74,11 @@ interface AppState {
   nexusValidation: NexusUserValidation | null;
   verifyingNexusKey: boolean;
 
+  curatorUpdateReport: CuratorUpdateReport | null;
+  checkingCuratorUpdates: boolean;
+  lastExportReport: ExportSquadPackReport | null;
+  exportingSquadPack: boolean;
+
   toasts: ToastMessage[];
 
   setActiveTab: (tab: NavTab) => void;
@@ -100,6 +108,11 @@ interface AppState {
   refreshModsTxt: () => Promise<void>;
   refreshDotnetStatus: () => Promise<void>;
   openExternal: (url: string) => Promise<void>;
+
+  checkCuratorUpdates: () => Promise<void>;
+  exportSquadPack: (
+    request: ExportSquadPackRequest,
+  ) => Promise<ExportSquadPackReport | null>;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -127,6 +140,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   nxmStatus: null,
   nexusValidation: null,
   verifyingNexusKey: false,
+
+  curatorUpdateReport: null,
+  checkingCuratorUpdates: false,
+  lastExportReport: null,
+  exportingSquadPack: false,
 
   toasts: [],
 
@@ -615,6 +633,74 @@ export const useAppStore = create<AppState>((set, get) => ({
       await tauriApi.openExternalUrl(url);
     } catch (err) {
       get().pushToast("error", errorMessage(err));
+    }
+  },
+
+  checkCuratorUpdates: async () => {
+    const manifest = get().manifest;
+    if (!manifest) {
+      get().pushToast(
+        "warning",
+        "Load a Squad Pack manifest before checking Nexus updates.",
+      );
+      return;
+    }
+    if (!isTauriRuntime()) return;
+
+    set({ checkingCuratorUpdates: true, lastError: null });
+    try {
+      const report = await tauriApi.checkCuratorUpdates(manifest);
+      set({ curatorUpdateReport: report });
+      if (report.halted_by_rate_limit) {
+        get().pushToast(
+          "warning",
+          "Nexus update check paused early to protect API rate-limit quota.",
+        );
+      } else if (report.updates_available > 0) {
+        get().pushToast(
+          "info",
+          `${report.updates_available} Nexus mod update${report.updates_available === 1 ? "" : "s"} available.`,
+        );
+      } else {
+        get().pushToast("success", "All checked Nexus Mod Entries are up to date.");
+      }
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ checkingCuratorUpdates: false });
+    }
+  },
+
+  exportSquadPack: async (request) => {
+    const manifest = get().manifest;
+    if (!manifest) {
+      get().pushToast(
+        "warning",
+        "Load a Squad Pack manifest before exporting.",
+      );
+      return null;
+    }
+    if (!isTauriRuntime()) return null;
+
+    set({ exportingSquadPack: true, lastError: null });
+    try {
+      const report = await tauriApi.exportSquadPack(manifest, request);
+      set({ lastExportReport: report });
+      const count = report.exported_configs.length;
+      get().pushToast(
+        "success",
+        `Exported Squad Pack v${report.pack_version} (${count} Synced Config${count === 1 ? "" : "s"}).`,
+      );
+      return report;
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+      return null;
+    } finally {
+      set({ exportingSquadPack: false });
     }
   },
 }));

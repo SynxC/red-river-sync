@@ -1,0 +1,506 @@
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::ledger::normalize_rel_path;
+use crate::manifest::{
+    validate_safe_rel_path, ManifestError, ModEntry, ModSource, SquadPackManifest,
+};
+use crate::nexus::{
+    nexus_file_page_url, NexusClient, NexusError, NexusModFile, NexusRateLimits,
+};
+use crate::platform::GameInstall;
+use crate::staging::{sha256_file, StagingError};
+
+/// Default minimum remaining Nexus API quota (hourly or daily) required before
+/// issuing another update-check request. Prevents exhausting the user's quota.
+pub const DEFAULT_MIN_RATE_LIMIT_REMAINING: u32 = 5;
+
+static EXPORT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Error)]
+pub enum CuratorError {
+    #[error("invalid export request: {0}")]
+    InvalidRequest(String),
+    #[error("unsafe config path in {field}: {path}")]
+    UnsafePath { field: String, path: String },
+    #[error("local Synced Config for mod '{mod_id}' not found at {path}")]
+    MissingLocalConfig { mod_id: String, path: String },
+    #[error("failed to hash local Synced Config: {0}")]
+    Hash(#[from] StagingError),
+    #[error("exported manifest failed validation: {0}")]
+    ManifestValidation(#[from] ManifestError),
+    #[error("failed to serialize manifest JSON: {0}")]
+    Serialize(#[from] serde_json::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModUpdateStatus {
+    UpToDate,
+    UpdateAvailable,
+    Skipped,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModUpdateResult {
+    pub mod_id: String,
+    pub mod_name: String,
+    pub pinned_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_file_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_file_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nexus_url: Option<String>,
+    pub status: ModUpdateStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CuratorUpdateReport {
+    pub total_mods: usize,
+    pub updates_available: usize,
+    pub up_to_date: usize,
+    pub skipped: usize,
+    pub errors: usize,
+    pub halted_by_rate_limit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limits: Option<NexusRateLimits>,
+    pub results: Vec<ModUpdateResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportSquadPackRequest {
+    pub export_dir: String,
+    pub pack_version: String,
+    pub tested_steam_build_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedConfigFile {
+    pub mod_id: String,
+    pub repo_path: String,
+    pub target_rel_path: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportSquadPackReport {
+    pub export_dir: String,
+    pub manifest_path: String,
+    pub pack_version: String,
+    pub tested_steam_build_id: String,
+    pub exported_configs: Vec<ExportedConfigFile>,
+    pub missing_local_configs: Vec<String>,
+}
+
+/// Selects the latest `MAIN` category file from a Nexus mod's file list.
+/// Ties are broken by highest `(uploaded_timestamp, file_id)`.
+pub fn select_latest_main_file(files: &[NexusModFile]) -> Option<&NexusModFile> {
+    files
+        .iter()
+        .filter(|file| {
+            file.category_name
+                .as_deref()
+                .map(|c| c.eq_ignore_ascii_case("MAIN"))
+                .unwrap_or(false)
+        })
+        .max_by_key(|file| (file.uploaded_timestamp, file.file_id))
+}
+
+/// Returns `true` if remaining Nexus API rate-limit quota is at or below `min_remaining`.
+pub fn should_halt_for_rate_limit(limits: &NexusRateLimits, min_remaining: u32) -> bool {
+    let hourly_low = limits
+        .hourly_remaining
+        .is_some_and(|remaining| remaining <= min_remaining);
+    let daily_low = limits
+        .daily_remaining
+        .is_some_and(|remaining| remaining <= min_remaining);
+    hourly_low || daily_low
+}
+
+fn error_update_result(
+    mod_entry: &ModEntry,
+    game_domain: &str,
+    nexus_mod_id: u64,
+    pinned_file_id: u64,
+    message: String,
+) -> ModUpdateResult {
+    ModUpdateResult {
+        mod_id: mod_entry.id.clone(),
+        mod_name: mod_entry.name.clone(),
+        pinned_version: mod_entry.version.clone(),
+        pinned_file_id: Some(pinned_file_id),
+        latest_version: None,
+        latest_file_id: None,
+        latest_file_name: None,
+        nexus_url: Some(nexus_file_page_url(
+            game_domain,
+            nexus_mod_id,
+            pinned_file_id,
+        )),
+        status: ModUpdateStatus::Error,
+        message: Some(message),
+    }
+}
+
+/// Pure update-diff logic comparing a single **Mod Entry** against Nexus mod files.
+pub fn evaluate_mod_update(mod_entry: &ModEntry, files: &[NexusModFile]) -> ModUpdateResult {
+    let (game_domain, nexus_mod_id, pinned_file_id) = match &mod_entry.source {
+        ModSource::Nexus {
+            game_domain,
+            mod_id,
+            file_id,
+        } => (game_domain.as_str(), *mod_id, *file_id),
+        ModSource::Direct { .. } => {
+            return ModUpdateResult {
+                mod_id: mod_entry.id.clone(),
+                mod_name: mod_entry.name.clone(),
+                pinned_version: mod_entry.version.clone(),
+                pinned_file_id: None,
+                latest_version: None,
+                latest_file_id: None,
+                latest_file_name: None,
+                nexus_url: None,
+                status: ModUpdateStatus::Skipped,
+                message: Some("Direct source (non-Nexus) skipped".to_string()),
+            };
+        }
+    };
+
+    let Some(latest) = select_latest_main_file(files) else {
+        return error_update_result(
+            mod_entry,
+            game_domain,
+            nexus_mod_id,
+            pinned_file_id,
+            format!("No MAIN files found on Nexus for mod #{nexus_mod_id}"),
+        );
+    };
+
+    let latest_version = if latest.version.trim().is_empty() {
+        mod_entry.version.clone()
+    } else {
+        latest.version.trim().to_string()
+    };
+
+    // Nexus file IDs increase monotonically; only treat strictly newer file IDs as updates.
+    let is_update_available = latest.file_id > pinned_file_id;
+
+    let status = if is_update_available {
+        ModUpdateStatus::UpdateAvailable
+    } else {
+        ModUpdateStatus::UpToDate
+    };
+
+    let nexus_url = nexus_file_page_url(game_domain, nexus_mod_id, latest.file_id);
+
+    ModUpdateResult {
+        mod_id: mod_entry.id.clone(),
+        mod_name: mod_entry.name.clone(),
+        pinned_version: mod_entry.version.clone(),
+        pinned_file_id: Some(pinned_file_id),
+        latest_version: Some(latest_version),
+        latest_file_id: Some(latest.file_id),
+        latest_file_name: if latest.name.trim().is_empty() {
+            None
+        } else {
+            Some(latest.name.trim().to_string())
+        },
+        nexus_url: Some(nexus_url),
+        status,
+        message: None,
+    }
+}
+
+/// Checks Nexus Mods for newer `MAIN` files across all **Mod Entries** in the active
+/// `SquadPackManifest`, halting gracefully before exhausting Nexus API rate-limit quota.
+pub async fn check_squad_pack_updates(
+    manifest: &SquadPackManifest,
+    client: &NexusClient,
+) -> CuratorUpdateReport {
+    check_squad_pack_updates_with_threshold(manifest, client, DEFAULT_MIN_RATE_LIMIT_REMAINING)
+        .await
+}
+
+pub async fn check_squad_pack_updates_with_threshold(
+    manifest: &SquadPackManifest,
+    client: &NexusClient,
+    min_remaining: u32,
+) -> CuratorUpdateReport {
+    let mut results = Vec::with_capacity(manifest.mods.len());
+    let mut latest_rate_limits = client.last_rate_limits();
+    let mut halted_by_rate_limit = false;
+
+    for mod_entry in &manifest.mods {
+        let (game_domain, nexus_mod_id, pinned_file_id) = match &mod_entry.source {
+            ModSource::Nexus {
+                game_domain,
+                mod_id,
+                file_id,
+            } => (game_domain.as_str(), *mod_id, *file_id),
+            ModSource::Direct { .. } => {
+                results.push(evaluate_mod_update(mod_entry, &[]));
+                continue;
+            }
+        };
+
+        if !halted_by_rate_limit {
+            if let Some(ref limits) = latest_rate_limits {
+                if should_halt_for_rate_limit(limits, min_remaining) {
+                    halted_by_rate_limit = true;
+                }
+            }
+        }
+
+        if halted_by_rate_limit {
+            results.push(error_update_result(
+                mod_entry,
+                game_domain,
+                nexus_mod_id,
+                pinned_file_id,
+                "Halted before exhausting Nexus API rate-limit quota".to_string(),
+            ));
+            continue;
+        }
+
+        match client.get_mod_files(game_domain, nexus_mod_id).await {
+            Ok(resp) => {
+                if !resp.rate_limits.is_empty() {
+                    latest_rate_limits = Some(resp.rate_limits.clone());
+                }
+                results.push(evaluate_mod_update(mod_entry, &resp.files));
+            }
+            Err(NexusError::RateLimited {
+                rate_limits,
+                message,
+            }) => {
+                if !rate_limits.is_empty() {
+                    latest_rate_limits = Some(rate_limits);
+                }
+                halted_by_rate_limit = true;
+                results.push(error_update_result(
+                    mod_entry,
+                    game_domain,
+                    nexus_mod_id,
+                    pinned_file_id,
+                    format!("Nexus API rate limit exceeded (429): {message}"),
+                ));
+            }
+            Err(err) => {
+                if let Some(limits) = client.last_rate_limits() {
+                    latest_rate_limits = Some(limits);
+                }
+                results.push(error_update_result(
+                    mod_entry,
+                    game_domain,
+                    nexus_mod_id,
+                    pinned_file_id,
+                    err.to_string(),
+                ));
+            }
+        }
+    }
+
+    build_update_report(results, halted_by_rate_limit, latest_rate_limits)
+}
+
+fn build_update_report(
+    results: Vec<ModUpdateResult>,
+    halted_by_rate_limit: bool,
+    rate_limits: Option<NexusRateLimits>,
+) -> CuratorUpdateReport {
+    let mut updates_available = 0;
+    let mut up_to_date = 0;
+    let mut skipped = 0;
+    let mut errors = 0;
+
+    for r in &results {
+        match r.status {
+            ModUpdateStatus::UpdateAvailable => updates_available += 1,
+            ModUpdateStatus::UpToDate => up_to_date += 1,
+            ModUpdateStatus::Skipped => skipped += 1,
+            ModUpdateStatus::Error => errors += 1,
+        }
+    }
+
+    CuratorUpdateReport {
+        total_mods: results.len(),
+        updates_available,
+        up_to_date,
+        skipped,
+        errors,
+        halted_by_rate_limit,
+        rate_limits,
+        results,
+    }
+}
+
+fn validate_config_rel_path(field: &str, path: &str) -> Result<(), CuratorError> {
+    validate_safe_rel_path(field, path, false).map_err(|err| match err {
+        ManifestError::UnsafePath { field, path } => CuratorError::UnsafePath { field, path },
+        other => CuratorError::ManifestValidation(other),
+    })
+}
+
+/// Snapshots local tuned **Synced Configs** from `install.project_dir`, recomputes
+/// lowercase SHA-256 hashes, copies them into `<export_dir>/<repo_path>`, updates
+/// `manifest.json`, validates it through `SquadPackManifest::parse_and_validate`,
+/// and writes `<export_dir>/manifest.json` atomically.
+pub fn export_squad_pack(
+    manifest: &SquadPackManifest,
+    install: &GameInstall,
+    request: &ExportSquadPackRequest,
+) -> Result<ExportSquadPackReport, CuratorError> {
+    let export_dir_trimmed = request.export_dir.trim();
+    if export_dir_trimmed.is_empty() {
+        return Err(CuratorError::InvalidRequest(
+            "export_dir must not be empty".to_string(),
+        ));
+    }
+    let pack_version = request.pack_version.trim();
+    if pack_version.is_empty() {
+        return Err(CuratorError::InvalidRequest(
+            "pack_version must not be empty".to_string(),
+        ));
+    }
+    let tested_steam_build_id = request.tested_steam_build_id.trim();
+    if tested_steam_build_id.is_empty() {
+        return Err(CuratorError::InvalidRequest(
+            "tested_steam_build_id must not be empty".to_string(),
+        ));
+    }
+
+    let export_dir = Path::new(export_dir_trimmed);
+
+    // Phase 1: Validate all paths, check local file presence, and compute SHA-256 hashes
+    // before mutating `export_dir` so partial exports never leak on validation/missing errors.
+    let mut updated_manifest = manifest.clone();
+    updated_manifest.pack_version = pack_version.to_string();
+    updated_manifest.tested_steam_build_id = tested_steam_build_id.to_string();
+
+    let mut planned_copies = Vec::new();
+    let mut exported_configs = Vec::new();
+    let mut missing_local_configs = Vec::new();
+
+    for (mod_idx, mod_entry) in updated_manifest.mods.iter_mut().enumerate() {
+        for (cfg_idx, cfg) in mod_entry.configs.iter_mut().enumerate() {
+            let repo_field = format!("mods[{mod_idx}].configs[{cfg_idx}].repo_path");
+            validate_config_rel_path(&repo_field, &cfg.repo_path)?;
+            validate_config_rel_path(
+                &format!("mods[{mod_idx}].configs[{cfg_idx}].target_rel_path"),
+                &cfg.target_rel_path,
+            )?;
+
+            let norm_repo = normalize_rel_path(&cfg.repo_path);
+            if norm_repo.eq_ignore_ascii_case("manifest.json") {
+                return Err(CuratorError::UnsafePath {
+                    field: repo_field,
+                    path: cfg.repo_path.clone(),
+                });
+            }
+
+            let norm_target = normalize_rel_path(&cfg.target_rel_path);
+            let local_path = install.project_dir.join(&norm_target);
+
+            if !local_path.is_file() {
+                if mod_entry.enabled {
+                    return Err(CuratorError::MissingLocalConfig {
+                        mod_id: mod_entry.id.clone(),
+                        path: local_path.to_string_lossy().into_owned(),
+                    });
+                }
+                missing_local_configs.push(norm_target);
+                continue;
+            }
+
+            let computed_sha = sha256_file(&local_path)?.to_ascii_lowercase();
+            cfg.sha256 = computed_sha.clone();
+
+            planned_copies.push((local_path, export_dir.join(&norm_repo)));
+            exported_configs.push(ExportedConfigFile {
+                mod_id: mod_entry.id.clone(),
+                repo_path: norm_repo,
+                target_rel_path: norm_target,
+                sha256: computed_sha,
+            });
+        }
+    }
+
+    let mut serialized = serde_json::to_string_pretty(&updated_manifest)?;
+    serialized.push('\n');
+
+    // Validate the generated manifest before writing anything to `export_dir`.
+    SquadPackManifest::parse_and_validate(&serialized)?;
+
+    // Phase 2: Perform filesystem writes after all validation has passed.
+    fs::create_dir_all(export_dir)?;
+    for (local_path, dest_path) in planned_copies {
+        if let Some(parent) = dest_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(&local_path, &dest_path)?;
+    }
+
+    let manifest_path = export_dir.join("manifest.json");
+    write_atomic(&manifest_path, serialized.as_bytes())?;
+
+    Ok(ExportSquadPackReport {
+        export_dir: export_dir.to_string_lossy().into_owned(),
+        manifest_path: manifest_path.to_string_lossy().into_owned(),
+        pack_version: updated_manifest.pack_version,
+        tested_steam_build_id: updated_manifest.tested_steam_build_id,
+        exported_configs,
+        missing_local_configs,
+    })
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("manifest.json");
+    let counter = EXPORT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(
+        ".{file_name}.tmp-{}-{counter}",
+        std::process::id()
+    ));
+
+    let write_result = (|| -> io::Result<()> {
+        let mut file = File::create(&temp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+
+    Ok(())
+}

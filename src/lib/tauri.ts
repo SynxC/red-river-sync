@@ -6,7 +6,10 @@ import {
   NXM_LINK_RECEIVED_EVENT,
   type AppSettings,
   type ConfigSyncReport,
+  type CuratorUpdateReport,
   type DotnetRuntimeStatus,
+  type ExportSquadPackReport,
+  type ExportSquadPackRequest,
   type GameInstall,
   type IntakeResult,
   type MergeRunReport,
@@ -146,6 +149,22 @@ export const tauriApi = {
 
   openExternalUrl(url: string): Promise<void> {
     return invoke<void>("open_external_url", { url });
+  },
+
+  checkCuratorUpdates(
+    manifest: SquadPackManifest,
+  ): Promise<CuratorUpdateReport> {
+    return invoke<CuratorUpdateReport>("check_curator_updates", { manifest });
+  },
+
+  exportSquadPack(
+    manifest: SquadPackManifest,
+    request: ExportSquadPackRequest,
+  ): Promise<ExportSquadPackReport> {
+    return invoke<ExportSquadPackReport>("export_squad_pack", {
+      manifest,
+      request,
+    });
   },
 
   onNxmLinkReceived(handler: (link: NxmLink) => void): Promise<UnlistenFn> {

@@ -297,3 +297,65 @@ async fn maps_nexus_http_error_statuses_and_rejects_empty_api_key() {
         other => panic!("expected RateLimited, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn fetches_mod_files_metadata_and_tracks_rate_limits() {
+    let transport = Arc::new(MockNexusTransport::default());
+    let files_url = "https://api.nexusmods.com/v1/games/incursionredriver/mods/142/files.json";
+
+    transport.stub(
+        files_url,
+        NexusHttpResponse {
+            status: 200,
+            headers: sample_rl_headers(),
+            body: br#"{
+                "files": [
+                    {
+                        "file_id": 500,
+                        "name": "Better AI v1.0.0",
+                        "version": "1.0.0",
+                        "category_name": "OLD_VERSION",
+                        "uploaded_timestamp": 1730000000
+                    },
+                    {
+                        "file_id": 612,
+                        "name": "Better AI v1.2.0",
+                        "version": "1.2.0",
+                        "category_name": "MAIN",
+                        "uploaded_timestamp": 1735689600
+                    },
+                    {
+                        "file_id": 613,
+                        "name": "Optional Harder Preset",
+                        "version": null,
+                        "category_name": null,
+                        "uploaded_timestamp": 1735690000
+                    }
+                ]
+            }"#
+            .to_vec(),
+        },
+    );
+
+    let client = NexusClient::with_transport("curator-key", transport.clone()).unwrap();
+    let resp = client
+        .get_mod_files("incursionredriver", 142)
+        .await
+        .expect("get_mod_files should succeed");
+
+    assert_eq!(resp.files.len(), 3);
+    assert_eq!(resp.files[1].file_id, 612);
+    assert_eq!(resp.files[1].version, "1.2.0");
+    assert_eq!(resp.files[1].name, "Better AI v1.2.0");
+    assert_eq!(resp.files[1].category_name.as_deref(), Some("MAIN"));
+    assert_eq!(resp.files[1].uploaded_timestamp, 1735689600);
+    assert_eq!(resp.files[2].version, "");
+    assert_eq!(resp.files[2].category_name, None);
+
+    assert_eq!(resp.rate_limits.hourly_remaining, Some(488));
+    assert_eq!(resp.rate_limits.daily_remaining, Some(19942));
+    assert_eq!(client.last_rate_limits(), Some(resp.rate_limits.clone()));
+
+    let invalid = client.get_mod_files("incursionredriver", 0).await;
+    assert!(matches!(invalid, Err(NexusError::InvalidRequest(_))));
+}
