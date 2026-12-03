@@ -17,7 +17,7 @@ pub struct NxmHandlerSnapshot {
     pub command: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NxmRegistrationState {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,6 +44,71 @@ pub trait NxmRegistryStore: Send + Sync {
     fn read_handler(&self) -> Result<Option<NxmHandlerSnapshot>, NxmRegistryError>;
     fn write_handler(&self, snapshot: &NxmHandlerSnapshot) -> Result<(), NxmRegistryError>;
     fn delete_handler(&self) -> Result<(), NxmRegistryError>;
+}
+
+impl<T: NxmRegistryStore + ?Sized> NxmRegistryStore for &T {
+    fn read_handler(&self) -> Result<Option<NxmHandlerSnapshot>, NxmRegistryError> {
+        (**self).read_handler()
+    }
+
+    fn write_handler(&self, snapshot: &NxmHandlerSnapshot) -> Result<(), NxmRegistryError> {
+        (**self).write_handler(snapshot)
+    }
+
+    fn delete_handler(&self) -> Result<(), NxmRegistryError> {
+        (**self).delete_handler()
+    }
+}
+
+impl<'a> NxmRegistryStore for Box<dyn NxmRegistryStore + 'a> {
+    fn read_handler(&self) -> Result<Option<NxmHandlerSnapshot>, NxmRegistryError> {
+        (**self).read_handler()
+    }
+
+    fn write_handler(&self, snapshot: &NxmHandlerSnapshot) -> Result<(), NxmRegistryError> {
+        (**self).write_handler(snapshot)
+    }
+
+    fn delete_handler(&self) -> Result<(), NxmRegistryError> {
+        (**self).delete_handler()
+    }
+}
+
+#[cfg(windows)]
+pub fn platform_nxm_registrar<'a>(
+    _dev_store: &'a InMemoryNxmRegistryStore,
+) -> NxmRegistrar<Box<dyn NxmRegistryStore + 'a>> {
+    NxmRegistrar::new(Box::new(WindowsNxmRegistryStore))
+}
+
+#[cfg(not(windows))]
+pub fn platform_nxm_registrar<'a>(
+    dev_store: &'a InMemoryNxmRegistryStore,
+) -> NxmRegistrar<Box<dyn NxmRegistryStore + 'a>> {
+    NxmRegistrar::new(Box::new(dev_store))
+}
+
+/// Restores the in-memory dev `nxm://` store on startup from persisted settings
+/// (no-op on Windows where the real HKCU registry is the source of truth).
+pub fn hydrate_dev_store_from_state(
+    dev_store: &InMemoryNxmRegistryStore,
+    exe_path: &str,
+    state: &NxmRegistrationState,
+) {
+    #[cfg(not(windows))]
+    if state.enabled {
+        if let Ok(command) = NxmRegistrar::<&InMemoryNxmRegistryStore>::format_command(exe_path) {
+            let _ = dev_store.write_handler(&NxmHandlerSnapshot {
+                default_description: Some(DEFAULT_PROTOCOL_DESCRIPTION.to_string()),
+                url_protocol: Some(String::new()),
+                command,
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = (dev_store, exe_path, state);
+    }
 }
 
 #[derive(Debug, Default)]

@@ -389,6 +389,16 @@ pub fn default_merger_runner() -> Box<dyn MergerProcessRunner> {
     Box::new(MockMergerRunner::with_ucas_utoc(false))
 }
 
+#[cfg(windows)]
+pub fn default_merger_exe_fallback() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn default_merger_exe_fallback() -> Option<PathBuf> {
+    Some(PathBuf::from("irr-mod-merger.exe"))
+}
+
 /// Runs **IRR Mod Merger** via `runner` after verifying Vanilla Mode is inactive and `.NET 8.0`
 /// is installed, checks that `pakchunk999-irrmm_P.pak` exists and was created or updated during
 /// the run, records all freshly created/updated `pakchunk999-irrmm_P.*` output files in the

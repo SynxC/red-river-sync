@@ -1,0 +1,620 @@
+import { create } from "zustand";
+
+import { isTauriRuntime, tauriApi } from "../lib/tauri";
+import {
+  SETTINGS_SCHEMA_VERSION,
+  type AppSettings,
+  type DeployedMod,
+  type DotnetRuntimeStatus,
+  type GameInstall,
+  type ModsTxtSnapshot,
+  type NexusUserValidation,
+  type NxmLink,
+  type NxmProtocolStatus,
+  type PlatformInfo,
+  type SquadPackManifest,
+  type SyncReport,
+} from "../types";
+
+export type NavTab = "sync" | "mods" | "curator" | "settings";
+
+export interface ToastMessage {
+  id: number;
+  kind: "info" | "success" | "warning" | "error";
+  text: string;
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  schema_version: SETTINGS_SCHEMA_VERSION,
+  game_path_override: null,
+  nexus_api_key: null,
+  squad_pack_url: null,
+  github_pat: null,
+  irr_mod_merger_path: null,
+  curator_mode: false,
+  nxm_registration: {
+    enabled: false,
+  },
+};
+
+let nextToastId = 1;
+
+function errorMessage(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+interface AppState {
+  activeTab: NavTab;
+  initializing: boolean;
+  busyAction: string | null;
+  lastError: string | null;
+
+  platform: PlatformInfo | null;
+  settings: AppSettings;
+  gameInstall: GameInstall | null;
+  vanillaMode: boolean;
+
+  manifest: SquadPackManifest | null;
+  syncReport: SyncReport | null;
+  installedMods: Record<string, DeployedMod>;
+  expectedMergeFingerprint: string | null;
+  modsTxt: ModsTxtSnapshot | null;
+
+  unmanagedFiles: string[];
+  quarantineDismissed: boolean;
+  quarantining: boolean;
+
+  dotnetStatus: DotnetRuntimeStatus | null;
+  nxmStatus: NxmProtocolStatus | null;
+  nexusValidation: NexusUserValidation | null;
+  verifyingNexusKey: boolean;
+
+  toasts: ToastMessage[];
+
+  setActiveTab: (tab: NavTab) => void;
+  pushToast: (kind: ToastMessage["kind"], text: string) => void;
+  dismissToast: (id: number) => void;
+  clearError: () => void;
+  dismissQuarantinePrompt: () => void;
+
+  initialize: () => Promise<void>;
+  refreshSquadPack: () => Promise<void>;
+  recomputeDiff: () => Promise<void>;
+  syncConfigs: () => Promise<void>;
+  runMerger: () => Promise<void>;
+  toggleVanillaMode: () => Promise<void>;
+  confirmQuarantine: () => Promise<void>;
+  ingestArchives: (paths: string[]) => Promise<void>;
+  handleNxmLink: (link: NxmLink) => Promise<void>;
+
+  saveSettings: (next: AppSettings) => Promise<boolean>;
+  redetectGameInstall: (
+    overridePath?: string | null,
+    forceAuto?: boolean,
+  ) => Promise<void>;
+  verifyNexusKey: (apiKey: string) => Promise<void>;
+  toggleNxmHandler: (enable: boolean) => Promise<void>;
+  simulateNxmLink: (rawUrl: string) => Promise<void>;
+  refreshModsTxt: () => Promise<void>;
+  refreshDotnetStatus: () => Promise<void>;
+  openExternal: (url: string) => Promise<void>;
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  activeTab: "sync",
+  initializing: true,
+  busyAction: null,
+  lastError: null,
+
+  platform: null,
+  settings: DEFAULT_SETTINGS,
+  gameInstall: null,
+  vanillaMode: false,
+
+  manifest: null,
+  syncReport: null,
+  installedMods: {},
+  expectedMergeFingerprint: null,
+  modsTxt: null,
+
+  unmanagedFiles: [],
+  quarantineDismissed: false,
+  quarantining: false,
+
+  dotnetStatus: null,
+  nxmStatus: null,
+  nexusValidation: null,
+  verifyingNexusKey: false,
+
+  toasts: [],
+
+  setActiveTab: (tab) => set({ activeTab: tab }),
+
+  pushToast: (kind, text) => {
+    const id = nextToastId++;
+    set((state) => ({
+      toasts: [...state.toasts.slice(-3), { id, kind, text }],
+    }));
+    window.setTimeout(() => {
+      set((state) => ({
+        toasts: state.toasts.filter((t) => t.id !== id),
+      }));
+    }, 4500);
+  },
+
+  dismissToast: (id) =>
+    set((state) => ({
+      toasts: state.toasts.filter((t) => t.id !== id),
+    })),
+
+  clearError: () => set({ lastError: null }),
+
+  dismissQuarantinePrompt: () => set({ quarantineDismissed: true }),
+
+  initialize: async () => {
+    if (!isTauriRuntime()) {
+      set({
+        initializing: false,
+        platform: { os: "web", is_mock_sandbox: true },
+        dotnetStatus: {
+          installed: true,
+          detected_versions: ["8.0.10"],
+          source: "mock",
+        },
+        nxmStatus: { state: "unregistered" },
+      });
+      return;
+    }
+
+    set({ initializing: true, lastError: null });
+    try {
+      const [platform, settings, dotnetStatus, nxmStatus, vanillaMode] =
+        await Promise.all([
+          tauriApi.getPlatformInfo(),
+          tauriApi.loadSettings(),
+          tauriApi.checkDotnetRuntime().catch(() => null),
+          tauriApi.getNxmHandlerStatus().catch(() => null),
+          tauriApi.getVanillaMode().catch(() => false),
+        ]);
+
+      set({
+        platform,
+        settings,
+        dotnetStatus,
+        nxmStatus,
+        vanillaMode,
+      });
+
+      try {
+        const install = await tauriApi.detectGameInstall();
+        set({ gameInstall: install });
+
+        const [unmanaged, modsTxt] = await Promise.all([
+          tauriApi.scanUnmanagedFiles().catch(() => []),
+          tauriApi.readModsTxt().catch(() => null),
+        ]);
+        set({ unmanagedFiles: unmanaged, modsTxt });
+      } catch (err) {
+        set({
+          gameInstall: null,
+          lastError: `Game directory not detected: ${errorMessage(err)}`,
+        });
+      }
+
+      if (settings.squad_pack_url) {
+        await get().refreshSquadPack();
+      }
+
+      const pendingLinks = await tauriApi
+        .takePendingNxmLinks()
+        .catch(() => [] as NxmLink[]);
+      for (const link of pendingLinks) {
+        await get().handleNxmLink(link);
+      }
+    } catch (err) {
+      set({ lastError: errorMessage(err) });
+    } finally {
+      set({ initializing: false });
+    }
+  },
+
+  refreshSquadPack: async () => {
+    if (!isTauriRuntime()) return;
+    set({ busyAction: "Fetching Squad Pack manifest...", lastError: null });
+    try {
+      const snapshot = await tauriApi.fetchSquadPack();
+      const [unmanaged, modsTxt] = await Promise.all([
+        tauriApi.scanUnmanagedFiles().catch(() => get().unmanagedFiles),
+        tauriApi.readModsTxt().catch(() => get().modsTxt),
+      ]);
+      set({
+        manifest: snapshot.manifest,
+        syncReport: snapshot.report,
+        installedMods: snapshot.installed_mods,
+        expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
+        vanillaMode: snapshot.report.vanilla_mode,
+        unmanagedFiles: unmanaged,
+        modsTxt,
+      });
+      get().pushToast(
+        "success",
+        `Loaded ${snapshot.manifest.pack_name} v${snapshot.manifest.pack_version}`,
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  recomputeDiff: async () => {
+    const manifest = get().manifest;
+    if (!manifest || !isTauriRuntime()) return;
+    try {
+      const snapshot = await tauriApi.computeSyncDiff(manifest);
+      const modsTxt = await tauriApi.readModsTxt().catch(() => get().modsTxt);
+      set({
+        syncReport: snapshot.report,
+        installedMods: snapshot.installed_mods,
+        expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
+        vanillaMode: snapshot.report.vanilla_mode,
+        modsTxt,
+      });
+    } catch (err) {
+      set({ lastError: errorMessage(err) });
+    }
+  },
+
+  syncConfigs: async () => {
+    const manifest = get().manifest;
+    if (!manifest || !isTauriRuntime()) return;
+    set({ busyAction: "Syncing configuration files...", lastError: null });
+    try {
+      const result = await tauriApi.syncConfigs(manifest);
+      set({ syncReport: result.report });
+      const count = result.synced_paths.length;
+      get().pushToast(
+        "success",
+        count > 0
+          ? `Synced ${count} configuration file${count === 1 ? "" : "s"}.`
+          : "All Synced Configs are already up to date.",
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  runMerger: async () => {
+    const manifest = get().manifest;
+    if (!manifest || !isTauriRuntime()) return;
+    set({ busyAction: "Running IRR Mod Merger...", lastError: null });
+    try {
+      const report = await tauriApi.runMerger(manifest);
+      await get().recomputeDiff();
+      get().pushToast(
+        "success",
+        `IRR Mod Merger finished — updated ${report.output_files.length} merged output file${report.output_files.length === 1 ? "" : "s"}.`,
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  toggleVanillaMode: async () => {
+    if (!isTauriRuntime()) {
+      set((s) => ({ vanillaMode: !s.vanillaMode }));
+      return;
+    }
+    const target = !get().vanillaMode;
+    set({
+      busyAction: target
+        ? "Enabling Vanilla Mode..."
+        : "Restoring Squad Pack from Staging Area...",
+      lastError: null,
+    });
+    try {
+      const report = await tauriApi.setVanillaMode(target);
+      set({ vanillaMode: report.vanilla_mode });
+      await get().recomputeDiff();
+      await get().refreshModsTxt();
+      get().pushToast(
+        "info",
+        report.vanilla_mode
+          ? `Vanilla Mode enabled (${report.files_affected.length} managed files removed).`
+          : `Vanilla Mode disabled (${report.files_affected.length} files restored).`,
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  confirmQuarantine: async () => {
+    if (!isTauriRuntime()) return;
+    set({ quarantining: true, lastError: null });
+    try {
+      const report = await tauriApi.quarantinePreExistingFiles();
+      set({ unmanagedFiles: [], quarantineDismissed: false });
+      get().pushToast(
+        "success",
+        `Quarantined ${report.quarantined_files.length} pre-existing file${report.quarantined_files.length === 1 ? "" : "s"} to backups/pre-existing.`,
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ quarantining: false });
+    }
+  },
+
+  ingestArchives: async (paths) => {
+    const manifest = get().manifest;
+    if (!manifest) {
+      get().pushToast(
+        "warning",
+        "Load a Squad Pack manifest in Settings before dropping mod archives.",
+      );
+      return;
+    }
+    const archives = paths.filter((p) => /\.(zip|7z)$/i.test(p));
+    if (archives.length === 0) {
+      get().pushToast(
+        "warning",
+        "Only .zip and .7z mod archives are supported.",
+      );
+      return;
+    }
+    set({
+      busyAction: `Ingesting ${archives.length} archive${archives.length === 1 ? "" : "s"}...`,
+      lastError: null,
+    });
+    let succeeded = 0;
+    try {
+      for (const archivePath of archives) {
+        try {
+          const result = await tauriApi.ingestArchiveFile(
+            archivePath,
+            manifest,
+          );
+          succeeded += 1;
+          get().pushToast(
+            "success",
+            `Staged & deployed ${result.mod_name} v${result.version}`,
+          );
+        } catch (err) {
+          get().pushToast("error", errorMessage(err));
+        }
+      }
+      if (succeeded > 0) {
+        await get().recomputeDiff();
+      }
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  handleNxmLink: async (link) => {
+    const manifest = get().manifest;
+    if (!manifest) {
+      get().pushToast(
+        "warning",
+        `Received nxm:// link for mod #${link.mod_id}, but no Squad Pack is loaded yet.`,
+      );
+      return;
+    }
+    set({
+      busyAction: `Downloading mod #${link.mod_id} via nxm://...`,
+      lastError: null,
+    });
+    try {
+      const result = await tauriApi.ingestNxmLink(link, manifest);
+      await get().recomputeDiff();
+      get().pushToast(
+        "success",
+        `Synced ${result.mod_name} v${result.version} via nxm://`,
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  saveSettings: async (next) => {
+    if (!isTauriRuntime()) {
+      set({
+        settings: next,
+        activeTab:
+          !next.curator_mode && get().activeTab === "curator"
+            ? "sync"
+            : get().activeTab,
+      });
+      get().pushToast("success", "Settings saved.");
+      return true;
+    }
+
+    const prev = get().settings;
+    set({ busyAction: "Saving settings...", lastError: null });
+    try {
+      const saved = await tauriApi.saveSettings(next);
+      set({
+        settings: saved,
+        activeTab:
+          !saved.curator_mode && get().activeTab === "curator"
+            ? "sync"
+            : get().activeTab,
+      });
+
+      if (prev.game_path_override !== saved.game_path_override) {
+        await get().redetectGameInstall(
+          saved.game_path_override ?? null,
+          !saved.game_path_override,
+        );
+      }
+      if (
+        saved.squad_pack_url &&
+        prev.squad_pack_url !== saved.squad_pack_url
+      ) {
+        await get().refreshSquadPack();
+      }
+      get().pushToast("success", "Settings saved.");
+      return true;
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+      return false;
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  redetectGameInstall: async (overridePath, forceAuto = false) => {
+    if (!isTauriRuntime()) return;
+    set({ busyAction: "Detecting game installation...", lastError: null });
+    try {
+      const cleanedOverride = overridePath?.trim() || null;
+      const install = await tauriApi.detectGameInstall(
+        cleanedOverride,
+        forceAuto,
+      );
+      const currentSettings = get().settings;
+      const targetOverride = forceAuto ? null : cleanedOverride;
+      if (currentSettings.game_path_override !== targetOverride) {
+        const saved = await tauriApi.saveSettings({
+          ...currentSettings,
+          game_path_override: targetOverride,
+        });
+        set({ settings: saved });
+      }
+      const [unmanaged, modsTxt] = await Promise.all([
+        tauriApi.scanUnmanagedFiles().catch(() => []),
+        tauriApi.readModsTxt().catch(() => null),
+      ]);
+      set({ gameInstall: install, unmanagedFiles: unmanaged, modsTxt });
+      await get().recomputeDiff();
+      get().pushToast("success", `Detected game at ${install.game_root}`);
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  verifyNexusKey: async (apiKey) => {
+    if (!isTauriRuntime()) return;
+    set({ verifyingNexusKey: true, lastError: null });
+    try {
+      const validation = await tauriApi.verifyNexusApiKey(apiKey);
+      set({ nexusValidation: validation });
+      get().pushToast(
+        "success",
+        `Verified Nexus key for ${validation.name} (${validation.is_premium ? "Premium" : "Free"}).`,
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ nexusValidation: null, lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ verifyingNexusKey: false });
+    }
+  },
+
+  toggleNxmHandler: async (enable) => {
+    if (!isTauriRuntime()) return;
+    set({
+      busyAction: enable
+        ? "Registering nxm:// protocol handler..."
+        : "Unregistering nxm:// protocol handler...",
+      lastError: null,
+    });
+    try {
+      const result = enable
+        ? await tauriApi.registerNxmHandler()
+        : await tauriApi.unregisterNxmHandler();
+      set((state) => ({
+        nxmStatus: result.status,
+        settings: {
+          ...state.settings,
+          nxm_registration: result.registration,
+        },
+      }));
+      get().pushToast(
+        "success",
+        enable
+          ? "Red River Sync is now registered for nxm:// links."
+          : "nxm:// handler unregistered (prior handler restored if present).",
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  simulateNxmLink: async (rawUrl) => {
+    if (!isTauriRuntime()) return;
+    try {
+      await tauriApi.simulateNxmLink(rawUrl);
+      get().pushToast("info", "Simulated nxm:// deep link dispatched.");
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    }
+  },
+
+  refreshModsTxt: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const modsTxt = await tauriApi.readModsTxt();
+      set({ modsTxt });
+    } catch {
+      // Ignore if game install is not configured yet.
+    }
+  },
+
+  refreshDotnetStatus: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const dotnetStatus = await tauriApi.checkDotnetRuntime();
+      set({ dotnetStatus });
+    } catch (err) {
+      get().pushToast("error", errorMessage(err));
+    }
+  },
+
+  openExternal: async (url) => {
+    if (!isTauriRuntime()) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    try {
+      await tauriApi.openExternalUrl(url);
+    } catch (err) {
+      get().pushToast("error", errorMessage(err));
+    }
+  },
+}));

@@ -1,0 +1,164 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+
+import {
+  NXM_LINK_RECEIVED_EVENT,
+  type AppSettings,
+  type ConfigSyncReport,
+  type DotnetRuntimeStatus,
+  type GameInstall,
+  type IntakeResult,
+  type MergeRunReport,
+  type ModsTxtSnapshot,
+  type NexusUserValidation,
+  type NxmLink,
+  type NxmProtocolStatus,
+  type NxmRegistrationResult,
+  type PlatformInfo,
+  type QuarantineReport,
+  type SquadPackManifest,
+  type SquadPackSyncSnapshot,
+  type VanillaReport,
+} from "../types";
+
+export const NEXUS_API_KEYS_URL =
+  "https://www.nexusmods.com/users/myaccount?tab=api";
+
+export function nexusFilePageUrl(
+  gameDomain: string,
+  modId: number,
+  fileId: number,
+): string {
+  return `https://www.nexusmods.com/${gameDomain}/mods/${modId}?tab=files&file_id=${fileId}`;
+}
+
+export function isTauriRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    ("__TAURI_INTERNALS__" in window || "__TAURI__" in window)
+  );
+}
+
+export const tauriApi = {
+  getPlatformInfo(): Promise<PlatformInfo> {
+    return invoke<PlatformInfo>("get_platform_info");
+  },
+
+  loadSettings(): Promise<AppSettings> {
+    return invoke<AppSettings>("load_settings");
+  },
+
+  saveSettings(settings: AppSettings): Promise<AppSettings> {
+    return invoke<AppSettings>("save_settings", { settings });
+  },
+
+  detectGameInstall(
+    overridePath?: string | null,
+    forceAuto?: boolean,
+  ): Promise<GameInstall> {
+    return invoke<GameInstall>("detect_game_install", {
+      overridePath: overridePath ?? null,
+      forceAuto: forceAuto ?? false,
+    });
+  },
+
+  scanUnmanagedFiles(): Promise<string[]> {
+    return invoke<string[]>("scan_unmanaged_files");
+  },
+
+  quarantinePreExistingFiles(): Promise<QuarantineReport> {
+    return invoke<QuarantineReport>("quarantine_pre_existing_files");
+  },
+
+  fetchSquadPack(): Promise<SquadPackSyncSnapshot> {
+    return invoke<SquadPackSyncSnapshot>("fetch_squad_pack");
+  },
+
+  computeSyncDiff(manifest: SquadPackManifest): Promise<SquadPackSyncSnapshot> {
+    return invoke<SquadPackSyncSnapshot>("compute_sync_diff", { manifest });
+  },
+
+  syncConfigs(manifest: SquadPackManifest): Promise<ConfigSyncReport> {
+    return invoke<ConfigSyncReport>("sync_configs", { manifest });
+  },
+
+  ingestArchiveFile(
+    archivePath: string,
+    manifest: SquadPackManifest,
+  ): Promise<IntakeResult> {
+    return invoke<IntakeResult>("ingest_archive_file", {
+      archivePath,
+      manifest,
+    });
+  },
+
+  ingestNxmLink(
+    link: NxmLink,
+    manifest: SquadPackManifest,
+  ): Promise<IntakeResult> {
+    return invoke<IntakeResult>("ingest_nxm_link", { link, manifest });
+  },
+
+  simulateNxmLink(rawUrl: string): Promise<NxmLink> {
+    return invoke<NxmLink>("simulate_nxm_link", { rawUrl });
+  },
+
+  takePendingNxmLinks(): Promise<NxmLink[]> {
+    return invoke<NxmLink[]>("take_pending_nxm_links");
+  },
+
+  verifyNexusApiKey(apiKey: string): Promise<NexusUserValidation> {
+    return invoke<NexusUserValidation>("verify_nexus_api_key", { apiKey });
+  },
+
+  getNxmHandlerStatus(): Promise<NxmProtocolStatus> {
+    return invoke<NxmProtocolStatus>("get_nxm_handler_status");
+  },
+
+  registerNxmHandler(): Promise<NxmRegistrationResult> {
+    return invoke<NxmRegistrationResult>("register_nxm_handler");
+  },
+
+  unregisterNxmHandler(): Promise<NxmRegistrationResult> {
+    return invoke<NxmRegistrationResult>("unregister_nxm_handler");
+  },
+
+  checkDotnetRuntime(): Promise<DotnetRuntimeStatus> {
+    return invoke<DotnetRuntimeStatus>("check_dotnet_runtime");
+  },
+
+  runMerger(manifest: SquadPackManifest): Promise<MergeRunReport> {
+    return invoke<MergeRunReport>("run_merger", { manifest });
+  },
+
+  readModsTxt(): Promise<ModsTxtSnapshot> {
+    return invoke<ModsTxtSnapshot>("read_mods_txt");
+  },
+
+  getVanillaMode(): Promise<boolean> {
+    return invoke<boolean>("get_vanilla_mode");
+  },
+
+  setVanillaMode(enabled: boolean): Promise<VanillaReport> {
+    return invoke<VanillaReport>("set_vanilla_mode", { enabled });
+  },
+
+  openExternalUrl(url: string): Promise<void> {
+    return invoke<void>("open_external_url", { url });
+  },
+
+  onNxmLinkReceived(handler: (link: NxmLink) => void): Promise<UnlistenFn> {
+    return listen<NxmLink>(NXM_LINK_RECEIVED_EVENT, (event) => {
+      handler(event.payload);
+    });
+  },
+
+  onDragDropEvent(
+    handler: (payload: { type: string; paths?: string[] }) => void,
+  ): Promise<UnlistenFn> {
+    return getCurrentWebview().onDragDropEvent((event) => {
+      handler(event.payload as { type: string; paths?: string[] });
+    });
+  },
+};

@@ -56,3 +56,29 @@ pub fn current_platform() -> Box<dyn GamePlatform> {
         macos::MacOsPlatform::default_sandbox_root(),
     ))
 }
+
+pub fn open_external_url(url: &str) -> Result<(), PlatformError> {
+    use std::process::Command;
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(url).spawn()?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        Command::new("xdg-open").arg(url).spawn()?;
+    }
+
+    Ok(())
+}

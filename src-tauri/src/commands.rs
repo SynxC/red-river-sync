@@ -1,0 +1,642 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use reqwest::header::USER_AGENT;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State, Url};
+
+use crate::deploy::{deploy_synced_config, ConfigDeployOutcome};
+use crate::diff::{diff_against_game_install, SyncReport};
+use crate::github::GitHubFetcher;
+use crate::intake::{ingest_dropped_archive, stage_and_deploy_mod, IntakeResult};
+use crate::layout::AppDataLayout;
+use crate::ledger::{normalize_rel_path, DeployedMod, DeploymentLedger};
+use crate::manifest::SquadPackManifest;
+use crate::merger::{
+    compute_merge_fingerprint, default_dotnet_detector, default_merger_exe_fallback,
+    default_merger_runner, run_irr_mod_merger, DotnetRuntimeStatus, MergeRunReport,
+};
+use crate::mods_txt::ModsTxt;
+use crate::nexus::{NexusClient, NexusUserValidation};
+use crate::nxm::NxmLink;
+use crate::nxm_registry::{
+    platform_nxm_registrar, InMemoryNxmRegistryStore, NxmProtocolStatus, NxmRegistrationState,
+};
+use crate::platform::{current_platform, open_external_url as platform_open_url, GameInstall};
+use crate::quarantine::{detect_unmanaged_files, quarantine_unmanaged_files, QuarantineReport};
+use crate::settings::AppSettings;
+use crate::staging::sha256_file;
+use crate::vanilla::{disable_vanilla_mode, enable_vanilla_mode, VanillaReport};
+
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const DEFAULT_USER_AGENT: &str = "red-river-sync/0.1";
+static DOWNLOAD_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Default)]
+pub struct DevNxmRegistryState(pub InMemoryNxmRegistryStore);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformInfo {
+    pub os: String,
+    pub is_mock_sandbox: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SquadPackSyncSnapshot {
+    pub manifest: SquadPackManifest,
+    pub report: SyncReport,
+    pub installed_mods: BTreeMap<String, DeployedMod>,
+    pub expected_merge_fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigSyncReport {
+    pub synced_paths: Vec<String>,
+    pub skipped_paths: Vec<String>,
+    pub report: SyncReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NxmRegistrationResult {
+    pub registration: NxmRegistrationState,
+    pub status: NxmProtocolStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModsTxtEntry {
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModsTxtSnapshot {
+    pub path: String,
+    pub entries: Vec<ModsTxtEntry>,
+}
+
+struct CommandContext {
+    layout: AppDataLayout,
+    settings: AppSettings,
+    install: GameInstall,
+}
+
+pub fn app_data_layout(app: &AppHandle) -> Result<AppDataLayout, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("failed to resolve app data directory: {err}"))?;
+    Ok(AppDataLayout::new(dir))
+}
+
+pub fn current_exe_path_string() -> Result<String, String> {
+    let exe = std::env::current_exe()
+        .map_err(|err| format!("failed to resolve current executable path: {err}"))?;
+    Ok(exe.to_string_lossy().into_owned())
+}
+
+pub fn resolve_install_for_settings(settings: &AppSettings) -> Result<GameInstall, String> {
+    let platform = current_platform();
+    if let Some(ref override_path) = settings.game_path_override {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            return platform
+                .resolve_game_install(Path::new(trimmed))
+                .map_err(|err| err.to_string());
+        }
+    }
+    platform.discover_game().map_err(|err| err.to_string())
+}
+
+fn load_command_context(app: &AppHandle) -> Result<CommandContext, String> {
+    let layout = app_data_layout(app)?;
+    let settings = AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
+    let install = resolve_install_for_settings(&settings)?;
+    Ok(CommandContext {
+        layout,
+        settings,
+        install,
+    })
+}
+
+pub fn build_sync_snapshot(
+    manifest: SquadPackManifest,
+    ledger: &DeploymentLedger,
+    install: &GameInstall,
+) -> Result<SquadPackSyncSnapshot, String> {
+    let expected_merge_fingerprint = compute_merge_fingerprint(&manifest);
+    let report = diff_against_game_install(
+        &manifest,
+        ledger,
+        install,
+        expected_merge_fingerprint.as_deref(),
+    )
+    .map_err(|err| err.to_string())?;
+
+    Ok(SquadPackSyncSnapshot {
+        manifest,
+        report,
+        installed_mods: ledger.mods.clone(),
+        expected_merge_fingerprint,
+    })
+}
+
+pub fn validate_external_url(raw_url: &str) -> Result<Url, String> {
+    let parsed = Url::parse(raw_url.trim()).map_err(|err| format!("invalid URL: {err}"))?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed),
+        other => Err(format!("unsupported external URL scheme: '{other}'")),
+    }
+}
+
+#[tauri::command]
+pub fn get_platform_info() -> PlatformInfo {
+    PlatformInfo {
+        os: std::env::consts::OS.to_string(),
+        is_mock_sandbox: !cfg!(windows),
+    }
+}
+
+#[tauri::command]
+pub fn load_settings(app: AppHandle) -> Result<AppSettings, String> {
+    let layout = app_data_layout(&app)?;
+    AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<AppSettings, String> {
+    let layout = app_data_layout(&app)?;
+    let normalized = settings.normalized();
+    normalized
+        .save_atomic(&layout.settings_path())
+        .map_err(|err| err.to_string())?;
+    Ok(normalized)
+}
+
+#[tauri::command]
+pub fn detect_game_install(
+    app: AppHandle,
+    override_path: Option<String>,
+    force_auto: Option<bool>,
+) -> Result<GameInstall, String> {
+    let platform = current_platform();
+    if force_auto.unwrap_or(false) {
+        return platform.discover_game().map_err(|err| err.to_string());
+    }
+    if let Some(raw) = override_path {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return platform
+                .resolve_game_install(Path::new(trimmed))
+                .map_err(|err| err.to_string());
+        }
+    }
+
+    let layout = app_data_layout(&app)?;
+    let settings = AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
+    resolve_install_for_settings(&settings)
+}
+
+#[tauri::command]
+pub fn scan_unmanaged_files(app: AppHandle) -> Result<Vec<String>, String> {
+    let ctx = load_command_context(&app)?;
+    let ledger =
+        DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+
+    let unmanaged = detect_unmanaged_files(&ctx.install, &ledger).map_err(|err| err.to_string())?;
+    Ok(unmanaged.into_iter().map(normalize_rel_path).collect())
+}
+
+#[tauri::command]
+pub fn quarantine_pre_existing_files(app: AppHandle) -> Result<QuarantineReport, String> {
+    let ctx = load_command_context(&app)?;
+    let ledger =
+        DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+
+    quarantine_unmanaged_files(&ctx.install, &ledger, &ctx.layout.pre_existing_backup_dir())
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn fetch_squad_pack(app: AppHandle) -> Result<SquadPackSyncSnapshot, String> {
+    let ctx = load_command_context(&app)?;
+    let repo_url = ctx
+        .settings
+        .squad_pack_url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .ok_or_else(|| "Squad Pack GitHub URL is not configured in Settings.".to_string())?;
+
+    let fetcher = GitHubFetcher::new(&repo_url, ctx.settings.github_pat.clone())
+        .map_err(|err| err.to_string())?;
+    let manifest = fetcher.fetch_manifest().await.map_err(|err| err.to_string())?;
+
+    let ledger =
+        DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+    build_sync_snapshot(manifest, &ledger, &ctx.install)
+}
+
+#[tauri::command]
+pub fn compute_sync_diff(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+) -> Result<SquadPackSyncSnapshot, String> {
+    let ctx = load_command_context(&app)?;
+    let ledger =
+        DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+    build_sync_snapshot(manifest, &ledger, &ctx.install)
+}
+
+#[tauri::command]
+pub async fn sync_configs(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+) -> Result<ConfigSyncReport, String> {
+    let ctx = load_command_context(&app)?;
+    let repo_url = ctx
+        .settings
+        .squad_pack_url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .ok_or_else(|| "Squad Pack GitHub URL is not configured in Settings.".to_string())?;
+
+    let mut ledger =
+        DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+    if ledger.vanilla_mode {
+        return Err("Cannot sync configs while Vanilla Mode is active.".to_string());
+    }
+
+    let fetcher = GitHubFetcher::new(&repo_url, ctx.settings.github_pat.clone())
+        .map_err(|err| err.to_string())?;
+    let staged_configs_dir = ctx.layout.staged_root().join("_configs");
+
+    let mut synced_paths = Vec::new();
+    let mut skipped_paths = Vec::new();
+
+    for mod_entry in manifest.mods.iter().filter(|m| m.enabled) {
+        for cfg in &mod_entry.configs {
+            let bytes = fetcher
+                .fetch_synced_config(cfg)
+                .await
+                .map_err(|err| err.to_string())?;
+
+            let staged_cfg_path = staged_configs_dir
+                .join(&mod_entry.id)
+                .join(normalize_rel_path(&cfg.target_rel_path));
+            if let Some(parent) = staged_cfg_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("failed to prepare staged config directory: {err}"))?;
+            }
+            fs::write(&staged_cfg_path, &bytes)
+                .map_err(|err| format!("failed to write staged synced config: {err}"))?;
+
+            let outcome = deploy_synced_config(
+                &ctx.install,
+                &ctx.layout,
+                &staged_cfg_path,
+                Path::new(&cfg.target_rel_path),
+                cfg.policy,
+                &mod_entry.id,
+                &mut ledger,
+            )
+            .map_err(|err| err.to_string())?;
+
+            let norm_target = normalize_rel_path(&cfg.target_rel_path);
+            match outcome {
+                ConfigDeployOutcome::Written | ConfigDeployOutcome::Overwritten { .. } => {
+                    synced_paths.push(norm_target);
+                }
+                ConfigDeployOutcome::Unchanged | ConfigDeployOutcome::SkippedExisting => {
+                    skipped_paths.push(norm_target);
+                }
+            }
+        }
+    }
+
+    ledger
+        .save_atomic(&ctx.layout.ledger_path())
+        .map_err(|err| err.to_string())?;
+
+    let expected_fp = compute_merge_fingerprint(&manifest);
+    let report =
+        diff_against_game_install(&manifest, &ledger, &ctx.install, expected_fp.as_deref())
+            .map_err(|err| err.to_string())?;
+
+    Ok(ConfigSyncReport {
+        synced_paths,
+        skipped_paths,
+        report,
+    })
+}
+
+#[tauri::command]
+pub async fn ingest_archive_file(
+    app: AppHandle,
+    archive_path: String,
+    manifest: SquadPackManifest,
+) -> Result<IntakeResult, String> {
+    let ctx = load_command_context(&app)?;
+
+    tokio::task::spawn_blocking(move || {
+        let mut ledger =
+            DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+        let result = ingest_dropped_archive(
+            Path::new(&archive_path),
+            &manifest,
+            &ctx.install,
+            &ctx.layout,
+            &mut ledger,
+        )
+        .map_err(|err| err.to_string())?;
+        ledger
+            .save_atomic(&ctx.layout.ledger_path())
+            .map_err(|err| err.to_string())?;
+        Ok(result)
+    })
+    .await
+    .map_err(|err| format!("archive intake task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn ingest_nxm_link(
+    app: AppHandle,
+    link: NxmLink,
+    manifest: SquadPackManifest,
+) -> Result<IntakeResult, String> {
+    let mod_entry = manifest
+        .mods
+        .iter()
+        .find(|entry| link.matches_source(&entry.source))
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "Received nxm:// link for {}/mods/{}/files/{}, which does not match any Mod Entry in the active Squad Pack.",
+                link.game_domain, link.mod_id, link.file_id
+            )
+        })?;
+
+    let ctx = load_command_context(&app)?;
+    let api_key = ctx
+        .settings
+        .nexus_api_key
+        .clone()
+        .filter(|k| !k.trim().is_empty())
+        .ok_or_else(|| {
+            "Nexus Personal API Key is not configured in Settings. Add your key before downloading via nxm://."
+                .to_string()
+        })?;
+
+    let nexus = NexusClient::new(api_key).map_err(|err| err.to_string())?;
+    let links_resp = nexus
+        .get_download_links_for_nxm(&link)
+        .await
+        .map_err(|err| err.to_string())?;
+    let download_uri = links_resp
+        .links
+        .first()
+        .map(|l| l.uri.clone())
+        .ok_or_else(|| "Nexus API returned no CDN download mirrors for this file.".to_string())?;
+
+    let client = reqwest::Client::builder()
+        .timeout(DOWNLOAD_TIMEOUT)
+        .build()
+        .map_err(|err| format!("failed to initialize HTTP client: {err}"))?;
+    let response = client
+        .get(&download_uri)
+        .header(USER_AGENT, DEFAULT_USER_AGENT)
+        .send()
+        .await
+        .map_err(|err| format!("failed to download archive from Nexus CDN: {err}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Nexus CDN download failed with HTTP status {}",
+            response.status().as_u16()
+        ));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|err| format!("failed to read Nexus CDN download stream: {err}"))?;
+
+    let archives_dir = ctx.layout.archives_dir();
+    fs::create_dir_all(&archives_dir)
+        .map_err(|err| format!("failed to create archives directory: {err}"))?;
+    let counter = DOWNLOAD_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_archive = archives_dir.join(format!(
+        ".nxm-download-{}-{counter}.tmp",
+        std::process::id()
+    ));
+    fs::write(&temp_archive, &bytes)
+        .map_err(|err| format!("failed to save downloaded archive: {err}"))?;
+
+    tokio::task::spawn_blocking(move || {
+        let actual_sha = match sha256_file(&temp_archive) {
+            Ok(sha) => sha,
+            Err(err) => {
+                let _ = fs::remove_file(&temp_archive);
+                return Err(err.to_string());
+            }
+        };
+
+        let mut ledger = match DeploymentLedger::load(&ctx.layout.ledger_path()) {
+            Ok(l) => l,
+            Err(err) => {
+                let _ = fs::remove_file(&temp_archive);
+                return Err(err.to_string());
+            }
+        };
+
+        let result = stage_and_deploy_mod(
+            &temp_archive,
+            &actual_sha,
+            &mod_entry,
+            &ctx.install,
+            &ctx.layout,
+            &mut ledger,
+        )
+        .map_err(|err| err.to_string());
+
+        let _ = fs::remove_file(&temp_archive);
+
+        let result = result?;
+        ledger
+            .save_atomic(&ctx.layout.ledger_path())
+            .map_err(|err| err.to_string())?;
+        Ok(result)
+    })
+    .await
+    .map_err(|err| format!("nxm intake task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn verify_nexus_api_key(api_key: String) -> Result<NexusUserValidation, String> {
+    let client = NexusClient::new(api_key).map_err(|err| err.to_string())?;
+    client.validate_key().await.map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn get_nxm_handler_status(
+    dev_state: State<'_, DevNxmRegistryState>,
+) -> Result<NxmProtocolStatus, String> {
+    let exe_path = current_exe_path_string()?;
+    platform_nxm_registrar(&dev_state.0)
+        .status(&exe_path)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn register_nxm_handler(
+    app: AppHandle,
+    dev_state: State<'_, DevNxmRegistryState>,
+) -> Result<NxmRegistrationResult, String> {
+    let layout = app_data_layout(&app)?;
+    let mut settings =
+        AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
+    let exe_path = current_exe_path_string()?;
+    let registrar = platform_nxm_registrar(&dev_state.0);
+
+    let registration = registrar
+        .register(&exe_path, settings.nxm_registration.previous_handler.clone())
+        .map_err(|err| err.to_string())?;
+    settings.nxm_registration = registration.clone();
+    settings
+        .save_atomic(&layout.settings_path())
+        .map_err(|err| err.to_string())?;
+
+    let status = registrar.status(&exe_path).map_err(|err| err.to_string())?;
+    Ok(NxmRegistrationResult {
+        registration,
+        status,
+    })
+}
+
+#[tauri::command]
+pub fn unregister_nxm_handler(
+    app: AppHandle,
+    dev_state: State<'_, DevNxmRegistryState>,
+) -> Result<NxmRegistrationResult, String> {
+    let layout = app_data_layout(&app)?;
+    let mut settings =
+        AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
+    let exe_path = current_exe_path_string()?;
+    let registrar = platform_nxm_registrar(&dev_state.0);
+
+    let registration = registrar
+        .unregister(&exe_path, settings.nxm_registration.previous_handler.as_ref())
+        .map_err(|err| err.to_string())?;
+    settings.nxm_registration = registration.clone();
+    settings
+        .save_atomic(&layout.settings_path())
+        .map_err(|err| err.to_string())?;
+
+    let status = registrar.status(&exe_path).map_err(|err| err.to_string())?;
+    Ok(NxmRegistrationResult {
+        registration,
+        status,
+    })
+}
+
+#[tauri::command]
+pub fn check_dotnet_runtime() -> Result<DotnetRuntimeStatus, String> {
+    default_dotnet_detector()
+        .detect_dotnet_8()
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn run_merger(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+) -> Result<MergeRunReport, String> {
+    let ctx = load_command_context(&app)?;
+
+    let merger_exe: PathBuf = ctx
+        .settings
+        .irr_mod_merger_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(default_merger_exe_fallback)
+        .ok_or_else(|| {
+            "IRR Mod Merger executable path is not configured in Settings.".to_string()
+        })?;
+
+    tokio::task::spawn_blocking(move || {
+        let mut ledger =
+            DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+        let detector = default_dotnet_detector();
+        let runner = default_merger_runner();
+        let report = run_irr_mod_merger(
+            &ctx.install,
+            &manifest,
+            &merger_exe,
+            detector.as_ref(),
+            runner.as_ref(),
+            &mut ledger,
+        )
+        .map_err(|err| err.to_string())?;
+
+        ledger
+            .save_atomic(&ctx.layout.ledger_path())
+            .map_err(|err| err.to_string())?;
+        Ok(report)
+    })
+    .await
+    .map_err(|err| format!("IRR Mod Merger task failed: {err}"))?
+}
+
+#[tauri::command]
+pub fn read_mods_txt(app: AppHandle) -> Result<ModsTxtSnapshot, String> {
+    let ctx = load_command_context(&app)?;
+    let mods_txt_path = ctx.install.ue4ss_dir.join("Mods").join("mods.txt");
+
+    let parsed = ModsTxt::load_or_default(&mods_txt_path).map_err(|err| err.to_string())?;
+    let entries = parsed
+        .entries()
+        .into_iter()
+        .map(|(name, enabled)| ModsTxtEntry {
+            name: name.to_string(),
+            enabled,
+        })
+        .collect();
+
+    Ok(ModsTxtSnapshot {
+        path: mods_txt_path.to_string_lossy().into_owned(),
+        entries,
+    })
+}
+
+#[tauri::command]
+pub fn get_vanilla_mode(app: AppHandle) -> Result<bool, String> {
+    let layout = app_data_layout(&app)?;
+    let ledger = DeploymentLedger::load(&layout.ledger_path()).map_err(|err| err.to_string())?;
+    Ok(ledger.vanilla_mode)
+}
+
+#[tauri::command]
+pub fn set_vanilla_mode(app: AppHandle, enabled: bool) -> Result<VanillaReport, String> {
+    let ctx = load_command_context(&app)?;
+    let mut ledger =
+        DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+
+    let report = if enabled {
+        enable_vanilla_mode(&ctx.install, &ctx.layout, &mut ledger).map_err(|err| err.to_string())?
+    } else {
+        disable_vanilla_mode(&ctx.install, &ctx.layout, &mut ledger)
+            .map_err(|err| err.to_string())?
+    };
+
+    ledger
+        .save_atomic(&ctx.layout.ledger_path())
+        .map_err(|err| err.to_string())?;
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let parsed = validate_external_url(&url)?;
+    platform_open_url(parsed.as_str()).map_err(|err| format!("failed to open URL: {err}"))
+}

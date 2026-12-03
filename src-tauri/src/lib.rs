@@ -1,3 +1,4 @@
+pub mod commands;
 pub mod deploy;
 pub mod diff;
 pub mod github;
@@ -12,6 +13,7 @@ pub mod nxm;
 pub mod nxm_registry;
 pub mod platform;
 pub mod quarantine;
+pub mod settings;
 pub mod staging;
 pub mod vanilla;
 
@@ -78,10 +80,25 @@ pub fn run() {
 
     builder
         .manage(PendingNxmLinks::default())
+        .manage(commands::DevNxmRegistryState::default())
         .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
             let handle = app.handle().clone();
             let pending = app.state::<PendingNxmLinks>();
+            let dev_nxm = app.state::<commands::DevNxmRegistryState>();
+
+            if let (Ok(layout), Ok(exe_path)) = (
+                commands::app_data_layout(&handle),
+                commands::current_exe_path_string(),
+            ) {
+                if let Ok(settings) = settings::AppSettings::load(&layout.settings_path()) {
+                    nxm_registry::hydrate_dev_store_from_state(
+                        &dev_nxm.0,
+                        &exe_path,
+                        &settings.nxm_registration,
+                    );
+                }
+            }
 
             // Because static `schemes` are omitted from `tauri.conf.json` (ADR 0003),
             // capture cold-start `nxm://` URLs from both `std::env::args()` and
@@ -112,7 +129,28 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             simulate_nxm_link,
-            take_pending_nxm_links
+            take_pending_nxm_links,
+            commands::get_platform_info,
+            commands::load_settings,
+            commands::save_settings,
+            commands::detect_game_install,
+            commands::scan_unmanaged_files,
+            commands::quarantine_pre_existing_files,
+            commands::fetch_squad_pack,
+            commands::compute_sync_diff,
+            commands::sync_configs,
+            commands::ingest_archive_file,
+            commands::ingest_nxm_link,
+            commands::verify_nexus_api_key,
+            commands::get_nxm_handler_status,
+            commands::register_nxm_handler,
+            commands::unregister_nxm_handler,
+            commands::check_dotnet_runtime,
+            commands::run_merger,
+            commands::read_mods_txt,
+            commands::get_vanilla_mode,
+            commands::set_vanilla_mode,
+            commands::open_external_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running Red River Sync");

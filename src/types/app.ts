@@ -1,0 +1,74 @@
+import type { SquadPackManifest } from "./manifest";
+import type { NxmProtocolStatus, NxmRegistrationState } from "./nexus";
+import type { SyncReport } from "./sync";
+
+export const SETTINGS_SCHEMA_VERSION = 1 as const;
+
+export interface PlatformInfo {
+  os: string;
+  is_mock_sandbox: boolean;
+}
+
+export interface AppSettings {
+  schema_version: number;
+  game_path_override?: string | null;
+  nexus_api_key?: string | null;
+  squad_pack_url?: string | null;
+  github_pat?: string | null;
+  irr_mod_merger_path?: string | null;
+  curator_mode: boolean;
+  nxm_registration: NxmRegistrationState;
+}
+
+export interface GameInstall {
+  game_root: string;
+  project_dir: string;
+  paks_dir: string;
+  mods_dir: string;
+  logic_mods_dir: string;
+  ue4ss_dir: string;
+  steam_build_id: string | null;
+}
+
+export interface DeployedMod {
+  version: string;
+  sha256: string;
+}
+
+export interface SquadPackSyncSnapshot {
+  manifest: SquadPackManifest;
+  report: SyncReport;
+  installed_mods: Record<string, DeployedMod>;
+  expected_merge_fingerprint: string | null;
+}
+
+export interface ConfigSyncReport {
+  synced_paths: string[];
+  skipped_paths: string[];
+  report: SyncReport;
+}
+
+export interface QuarantineReport {
+  backup_dir: string;
+  quarantined_files: string[];
+}
+
+export interface VanillaReport {
+  vanilla_mode: boolean;
+  files_affected: string[];
+}
+
+export interface NxmRegistrationResult {
+  registration: NxmRegistrationState;
+  status: NxmProtocolStatus;
+}
+
+export interface ModsTxtEntry {
+  name: string;
+  enabled: boolean;
+}
+
+export interface ModsTxtSnapshot {
+  path: string;
+  entries: ModsTxtEntry[];
+}
