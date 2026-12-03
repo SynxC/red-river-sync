@@ -1,8 +1,11 @@
+pub mod deploy;
 pub mod layout;
 pub mod ledger;
+pub mod mods_txt;
 pub mod platform;
 pub mod quarantine;
 pub mod staging;
+pub mod vanilla;
 
 use tauri::Manager;
 

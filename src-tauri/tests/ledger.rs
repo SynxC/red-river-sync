@@ -27,10 +27,7 @@ fn save_atomic_round_trips_ledger_and_leaves_no_temp_files() {
     ledger.merge_fingerprint = Some("abc123fingerprint".to_string());
     ledger.record_file(
         "Content/Paks/~mods/TacticalAI_P.pak",
-        DeployedFile {
-            mod_id: "tactical-ai".to_string(),
-            sha256: "deadbeef".to_string(),
-        },
+        DeployedFile::new("tactical-ai", "deadbeef"),
     );
 
     ledger.save_atomic(&ledger_path).unwrap();
@@ -53,10 +50,7 @@ fn save_atomic_overwrites_existing_ledger_cleanly() {
     let mut ledger = DeploymentLedger::default();
     ledger.record_file(
         "Content/Paks/~mods/Old_P.pak",
-        DeployedFile {
-            mod_id: "old-mod".to_string(),
-            sha256: "1111".to_string(),
-        },
+        DeployedFile::new("old-mod", "1111"),
     );
     ledger.save_atomic(&ledger_path).unwrap();
 
@@ -64,10 +58,7 @@ fn save_atomic_overwrites_existing_ledger_cleanly() {
     ledger.merge_fingerprint = Some("new-fp".to_string());
     ledger.record_file(
         "Content/Paks/~mods/New_P.pak",
-        DeployedFile {
-            mod_id: "new-mod".to_string(),
-            sha256: "2222".to_string(),
-        },
+        DeployedFile::new("new-mod", "2222"),
     );
     ledger.save_atomic(&ledger_path).unwrap();
 

@@ -34,6 +34,10 @@ impl AppDataLayout {
         self.root.join("backups").join("configs")
     }
 
+    pub fn vanilla_snapshot_dir(&self) -> PathBuf {
+        self.root.join("backups").join("vanilla")
+    }
+
     pub fn ledger_path(&self) -> PathBuf {
         self.root.join("ledger.json")
     }

@@ -27,10 +27,7 @@ fn detects_unmanaged_files_across_mod_dirs_and_ignores_ledger_tracked_files() {
     let mut ledger = DeploymentLedger::default();
     ledger.record_file(
         "Content/Paks/~mods/Synced_P.pak",
-        DeployedFile {
-            mod_id: "synced-mod".to_string(),
-            sha256: "abc123".to_string(),
-        },
+        DeployedFile::new("synced-mod", "abc123"),
     );
 
     let unmanaged = detect_unmanaged_files(&install, &ledger).unwrap();
@@ -66,10 +63,7 @@ fn quarantines_unmanaged_files_into_pre_existing_backup_and_preserves_managed_fi
     let mut ledger = DeploymentLedger::default();
     ledger.record_file(
         "Content/Paks/~mods/Synced_P.pak",
-        DeployedFile {
-            mod_id: "synced-mod".to_string(),
-            sha256: "abc123".to_string(),
-        },
+        DeployedFile::new("synced-mod", "abc123"),
     );
 
     let report =

@@ -15,6 +15,20 @@ static LEDGER_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct DeployedFile {
     pub mod_id: String,
     pub sha256: String,
+    /// Optional forward-slash path relative to `AppDataLayout.root()` pointing to
+    /// the staged source file for Vanilla Mode restoration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+}
+
+impl DeployedFile {
+    pub fn new(mod_id: impl Into<String>, sha256: impl Into<String>) -> Self {
+        Self {
+            mod_id: mod_id.into(),
+            sha256: sha256.into(),
+            source_path: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

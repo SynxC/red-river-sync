@@ -101,7 +101,7 @@ fn move_file(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
-fn prune_empty_subdirs(root: &Path) -> io::Result<()> {
+pub(crate) fn prune_empty_subdirs(root: &Path) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let path = entry.path();
