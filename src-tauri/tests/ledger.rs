@@ -1,6 +1,6 @@
 use std::fs;
 
-use red_river_sync_lib::ledger::{DeployedFile, DeploymentLedger, LedgerError};
+use red_river_sync_lib::ledger::{DeployedFile, DeployedMod, DeploymentLedger, LedgerError};
 use tempfile::TempDir;
 
 #[test]
@@ -76,4 +76,37 @@ fn load_returns_parse_error_on_corrupt_json() {
 
     let err = DeploymentLedger::load(&ledger_path).unwrap_err();
     assert!(matches!(err, LedgerError::Parse(_)));
+}
+
+#[test]
+fn record_mod_round_trips_and_loads_legacy_ledger_without_mods_field() {
+    let temp = TempDir::new().unwrap();
+    let ledger_path = temp.path().join("ledger.json");
+
+    let mut ledger = DeploymentLedger::default();
+    ledger.record_mod("tactical-ai", "1.4.0", "a".repeat(64));
+    ledger.save_atomic(&ledger_path).unwrap();
+
+    let reloaded = DeploymentLedger::load(&ledger_path).unwrap();
+    assert_eq!(
+        reloaded.mods.get("tactical-ai"),
+        Some(&DeployedMod {
+            version: "1.4.0".to_string(),
+            sha256: "a".repeat(64),
+        })
+    );
+
+    let legacy_path = temp.path().join("legacy-ledger.json");
+    fs::write(
+        &legacy_path,
+        r#"{
+            "schema_version": 1,
+            "vanilla_mode": false,
+            "merge_fingerprint": null,
+            "files": {}
+        }"#,
+    )
+    .unwrap();
+    let legacy = DeploymentLedger::load(&legacy_path).unwrap();
+    assert!(legacy.mods.is_empty());
 }

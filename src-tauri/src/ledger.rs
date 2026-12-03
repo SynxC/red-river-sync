@@ -32,10 +32,19 @@ impl DeployedFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeployedMod {
+    pub version: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeploymentLedger {
     pub schema_version: u32,
     pub vanilla_mode: bool,
     pub merge_fingerprint: Option<String>,
+    /// Map of `mod_id` to the pinned version and archive SHA-256 currently deployed.
+    #[serde(default)]
+    pub mods: BTreeMap<String, DeployedMod>,
     /// Map of forward-slash normalized paths relative to `GameInstall.project_dir`
     /// to their deployment metadata.
     pub files: BTreeMap<String, DeployedFile>,
@@ -47,6 +56,7 @@ impl Default for DeploymentLedger {
             schema_version: LEDGER_SCHEMA_VERSION,
             vanilla_mode: false,
             merge_fingerprint: None,
+            mods: BTreeMap::new(),
             files: BTreeMap::new(),
         }
     }
@@ -79,6 +89,21 @@ impl DeploymentLedger {
 
     pub fn record_file(&mut self, rel_path: impl AsRef<Path>, entry: DeployedFile) {
         self.files.insert(normalize_rel_path(rel_path), entry);
+    }
+
+    pub fn record_mod(
+        &mut self,
+        mod_id: impl Into<String>,
+        version: impl Into<String>,
+        sha256: impl Into<String>,
+    ) {
+        self.mods.insert(
+            mod_id.into(),
+            DeployedMod {
+                version: version.into(),
+                sha256: sha256.into(),
+            },
+        );
     }
 
     pub fn contains_rel_path(&self, rel_path: impl AsRef<Path>) -> bool {

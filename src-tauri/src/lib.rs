@@ -1,6 +1,9 @@
 pub mod deploy;
+pub mod diff;
+pub mod github;
 pub mod layout;
 pub mod ledger;
+pub mod manifest;
 pub mod mods_txt;
 pub mod platform;
 pub mod quarantine;

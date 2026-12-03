@@ -16,9 +16,10 @@ use crate::staging::sha256_file;
 
 static BACKUP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigPolicy {
+    #[default]
     AlwaysSync,
     SeedOnce,
 }
