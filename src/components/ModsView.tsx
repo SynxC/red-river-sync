@@ -21,6 +21,7 @@ export function ModsView() {
   const syncReport = useAppStore((s) => s.syncReport);
   const installedMods = useAppStore((s) => s.installedMods);
   const modsTxt = useAppStore((s) => s.modsTxt);
+  const refreshingModsTxt = useAppStore((s) => s.refreshingModsTxt);
   const refreshModsTxt = useAppStore((s) => s.refreshModsTxt);
   const openExternal = useAppStore((s) => s.openExternal);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
@@ -255,11 +256,14 @@ export function ModsView() {
           </div>
           <button
             type="button"
-            onClick={() => void refreshModsTxt()}
-            className="text-xs text-zinc-400 hover:text-white transition cursor-pointer inline-flex items-center gap-1.5"
+            disabled={refreshingModsTxt}
+            onClick={() => void refreshModsTxt(true)}
+            className="text-xs text-zinc-400 hover:text-white transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
           >
-            <RefreshCw className="w-3 h-3" />
-            <span>Reload</span>
+            <RefreshCw
+              className={`w-3 h-3 ${refreshingModsTxt ? "animate-spin" : ""}`}
+            />
+            <span>{refreshingModsTxt ? "Reloading..." : "Reload"}</span>
           </button>
         </div>
 

@@ -46,7 +46,7 @@ jobs:
       - name: Type-check and build frontend
         run: pnpm build
 
-      - name: Build signed Windows installers and publish release
+      - name: Build signed Windows installer and publish release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -55,7 +55,17 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Red River Sync v__VERSION__"
-          releaseBody: "See the assets below to download and install Red River Sync for Windows. Signed updater metadata (`latest.json`) is published automatically."
+          releaseBody: "Download either the **NSIS installer (`-setup.exe`)** for automatic updates, or **`Red-River-Sync-portable.exe`** to run with zero installation."
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
+
+      - name: Upload standalone portable Windows executable
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          $tag = "v$version"
+          Copy-Item "src-tauri/target/release/red-river-sync.exe" "Red-River-Sync-portable.exe"
+          gh release upload $tag "Red-River-Sync-portable.exe" --clobber

@@ -53,6 +53,27 @@ export interface QuarantineReport {
   quarantined_files: string[];
 }
 
+export type KnownDirectoryTarget =
+  | "game_root"
+  | "paks"
+  | "paks_mods"
+  | "ue4ss_mods"
+  | "quarantine";
+
+export interface DirectoryStatus {
+  game_root: string | null;
+  game_root_exists: boolean;
+  paks_dir: string | null;
+  paks_dir_exists: boolean;
+  mods_dir: string | null;
+  mods_dir_exists: boolean;
+  ue4ss_mods_dir: string | null;
+  ue4ss_mods_dir_exists: boolean;
+  quarantine_dir: string;
+  quarantine_dir_exists: boolean;
+  quarantined_files: string[];
+}
+
 export interface VanillaReport {
   vanilla_mode: boolean;
   files_affected: string[];

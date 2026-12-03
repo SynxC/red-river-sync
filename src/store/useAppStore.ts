@@ -7,10 +7,12 @@ import {
   type AppUpdateCheckResult,
   type CuratorUpdateReport,
   type DeployedMod,
+  type DirectoryStatus,
   type DotnetRuntimeStatus,
   type ExportSquadPackReport,
   type ExportSquadPackRequest,
   type GameInstall,
+  type KnownDirectoryTarget,
   type LaunchPreflightReport,
   type ModsTxtSnapshot,
   type NexusUserValidation,
@@ -43,6 +45,14 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 let nextToastId = 1;
+const MIN_SPIN_MS = 350;
+
+function ensureMinDuration(startMs: number, minMs = MIN_SPIN_MS): Promise<void> {
+  const remaining = minMs - (Date.now() - startMs);
+  return remaining > 0
+    ? new Promise((resolve) => window.setTimeout(resolve, remaining))
+    : Promise.resolve();
+}
 
 function errorMessage(err: unknown): string {
   if (typeof err === "string") return err;
@@ -70,8 +80,14 @@ interface AppState {
   unmanagedFiles: string[];
   quarantineDismissed: boolean;
   quarantining: boolean;
+  restoringQuarantine: boolean;
+  directoryStatus: DirectoryStatus | null;
 
   dotnetStatus: DotnetRuntimeStatus | null;
+  checkingDotnet: boolean;
+  refreshingModsTxt: boolean;
+  redetectingGame: boolean;
+  fetchingSquadPack: boolean;
   nxmStatus: NxmProtocolStatus | null;
   nexusValidation: NexusUserValidation | null;
   verifyingNexusKey: boolean;
@@ -104,6 +120,9 @@ interface AppState {
   runMerger: () => Promise<void>;
   toggleVanillaMode: () => Promise<void>;
   confirmQuarantine: () => Promise<void>;
+  restoreQuarantinedFiles: () => Promise<void>;
+  refreshDirectoryStatus: () => Promise<void>;
+  openDirectory: (target: KnownDirectoryTarget) => Promise<void>;
   ingestArchives: (paths: string[]) => Promise<void>;
   handleNxmLink: (link: NxmLink) => Promise<void>;
 
@@ -115,7 +134,7 @@ interface AppState {
   verifyNexusKey: (apiKey: string) => Promise<void>;
   toggleNxmHandler: (enable: boolean) => Promise<void>;
   simulateNxmLink: (rawUrl: string) => Promise<void>;
-  refreshModsTxt: () => Promise<void>;
+  refreshModsTxt: (notify?: boolean) => Promise<void>;
   refreshDotnetStatus: () => Promise<void>;
   openExternal: (url: string) => Promise<void>;
 
@@ -152,8 +171,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   unmanagedFiles: [],
   quarantineDismissed: false,
   quarantining: false,
+  restoringQuarantine: false,
+  directoryStatus: null,
 
   dotnetStatus: null,
+  checkingDotnet: false,
+  refreshingModsTxt: false,
+  redetectingGame: false,
+  fetchingSquadPack: false,
   nxmStatus: null,
   nexusValidation: null,
   verifyingNexusKey: false,
@@ -243,14 +268,19 @@ export const useAppStore = create<AppState>((set, get) => ({
         const install = await tauriApi.detectGameInstall();
         set({ gameInstall: install });
 
-        const [unmanaged, modsTxt] = await Promise.all([
+        const [unmanaged, modsTxt, directoryStatus] = await Promise.all([
           tauriApi.scanUnmanagedFiles().catch(() => []),
           tauriApi.readModsTxt().catch(() => null),
+          tauriApi.getDirectoryStatus().catch(() => null),
         ]);
-        set({ unmanagedFiles: unmanaged, modsTxt });
+        set({ unmanagedFiles: unmanaged, modsTxt, directoryStatus });
       } catch (err) {
+        const directoryStatus = await tauriApi
+          .getDirectoryStatus()
+          .catch(() => null);
         set({
           gameInstall: null,
+          directoryStatus,
           lastError: `Game directory not detected: ${errorMessage(err)}`,
         });
       }
@@ -274,13 +304,19 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshSquadPack: async () => {
     if (!isTauriRuntime()) return;
-    set({ busyAction: "Fetching Squad Pack manifest...", lastError: null });
+    const startedAt = Date.now();
+    set({
+      busyAction: "Fetching Squad Pack manifest...",
+      fetchingSquadPack: true,
+      lastError: null,
+    });
     try {
       const snapshot = await tauriApi.fetchSquadPack();
       const [unmanaged, modsTxt] = await Promise.all([
         tauriApi.scanUnmanagedFiles().catch(() => get().unmanagedFiles),
         tauriApi.readModsTxt().catch(() => get().modsTxt),
       ]);
+      await ensureMinDuration(startedAt);
       set({
         manifest: snapshot.manifest,
         syncReport: snapshot.report,
@@ -295,11 +331,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         `Loaded ${snapshot.manifest.pack_name} v${snapshot.manifest.pack_version}`,
       );
     } catch (err) {
+      await ensureMinDuration(startedAt);
       const msg = errorMessage(err);
       set({ lastError: msg });
       get().pushToast("error", msg);
     } finally {
-      set({ busyAction: null });
+      set({ busyAction: null, fetchingSquadPack: false });
     }
   },
 
@@ -380,7 +417,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       const report = await tauriApi.setVanillaMode(target);
       set({ vanillaMode: report.vanilla_mode });
       await get().recomputeDiff();
-      await get().refreshModsTxt();
+      await Promise.all([
+        get().refreshModsTxt(false),
+        get().refreshDirectoryStatus(),
+      ]);
       get().pushToast(
         "info",
         report.vanilla_mode
@@ -402,6 +442,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const report = await tauriApi.quarantinePreExistingFiles();
       set({ unmanagedFiles: [], quarantineDismissed: false });
+      await get().refreshDirectoryStatus();
       get().pushToast(
         "success",
         `Quarantined ${report.quarantined_files.length} pre-existing file${report.quarantined_files.length === 1 ? "" : "s"} to backups/pre-existing.`,
@@ -412,6 +453,61 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().pushToast("error", msg);
     } finally {
       set({ quarantining: false });
+    }
+  },
+
+  restoreQuarantinedFiles: async () => {
+    if (!isTauriRuntime()) return;
+    set({ restoringQuarantine: true, lastError: null });
+    try {
+      const report = await tauriApi.restoreQuarantinedFiles();
+      const [unmanaged, modsTxt, directoryStatus] = await Promise.all([
+        tauriApi.scanUnmanagedFiles().catch(() => get().unmanagedFiles),
+        tauriApi.readModsTxt().catch(() => get().modsTxt),
+        tauriApi.getDirectoryStatus().catch(() => get().directoryStatus),
+      ]);
+      set({
+        unmanagedFiles: unmanaged,
+        quarantineDismissed: true,
+        modsTxt,
+        directoryStatus,
+      });
+      await get().recomputeDiff();
+      const count = report.quarantined_files.length;
+      get().pushToast(
+        count > 0 ? "success" : "info",
+        count > 0
+          ? `Restored ${count} quarantined file${count === 1 ? "" : "s"} back to your game folder.`
+          : "No quarantined files were found to restore.",
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ restoringQuarantine: false });
+    }
+  },
+
+  refreshDirectoryStatus: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const directoryStatus = await tauriApi.getDirectoryStatus();
+      set({ directoryStatus });
+    } catch {
+      // Ignore transient errors when game install is not configured yet.
+    }
+  },
+
+  openDirectory: async (target) => {
+    if (!isTauriRuntime()) {
+      get().pushToast("info", `Open folder (${target}) is available in the desktop app.`);
+      return;
+    }
+    try {
+      await tauriApi.openKnownDirectory(target);
+    } catch (err) {
+      get().pushToast("error", errorMessage(err));
     }
   },
 
@@ -541,7 +637,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   redetectGameInstall: async (overridePath, forceAuto = false) => {
     if (!isTauriRuntime()) return;
-    set({ busyAction: "Detecting game installation...", lastError: null });
+    const startedAt = Date.now();
+    set({
+      busyAction: "Detecting game installation...",
+      redetectingGame: true,
+      lastError: null,
+    });
     try {
       const cleanedOverride = overridePath?.trim() || null;
       const install = await tauriApi.detectGameInstall(
@@ -557,19 +658,27 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         set({ settings: saved });
       }
-      const [unmanaged, modsTxt] = await Promise.all([
+      const [unmanaged, modsTxt, directoryStatus] = await Promise.all([
         tauriApi.scanUnmanagedFiles().catch(() => []),
         tauriApi.readModsTxt().catch(() => null),
+        tauriApi.getDirectoryStatus().catch(() => null),
       ]);
-      set({ gameInstall: install, unmanagedFiles: unmanaged, modsTxt });
+      await ensureMinDuration(startedAt);
+      set({
+        gameInstall: install,
+        unmanagedFiles: unmanaged,
+        modsTxt,
+        directoryStatus,
+      });
       await get().recomputeDiff();
       get().pushToast("success", `Detected game at ${install.game_root}`);
     } catch (err) {
+      await ensureMinDuration(startedAt);
       const msg = errorMessage(err);
       set({ lastError: msg });
       get().pushToast("error", msg);
     } finally {
-      set({ busyAction: null });
+      set({ busyAction: null, redetectingGame: false });
     }
   },
 
@@ -638,23 +747,53 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  refreshModsTxt: async () => {
+  refreshModsTxt: async (notify = false) => {
     if (!isTauriRuntime()) return;
+    const startedAt = Date.now();
+    set({ refreshingModsTxt: true });
     try {
       const modsTxt = await tauriApi.readModsTxt();
+      if (notify) {
+        await ensureMinDuration(startedAt);
+      }
       set({ modsTxt });
-    } catch {
-      // Ignore if game install is not configured yet.
+      if (notify) {
+        get().pushToast(
+          "info",
+          `Reloaded mods.txt (${modsTxt.entries.length} ${modsTxt.entries.length === 1 ? "entry" : "entries"}).`,
+        );
+      }
+    } catch (err) {
+      if (notify) {
+        await ensureMinDuration(startedAt);
+        get().pushToast("error", errorMessage(err));
+      }
+    } finally {
+      set({ refreshingModsTxt: false });
     }
   },
 
   refreshDotnetStatus: async () => {
     if (!isTauriRuntime()) return;
+    const startedAt = Date.now();
+    set({ checkingDotnet: true });
     try {
       const dotnetStatus = await tauriApi.checkDotnetRuntime();
+      await ensureMinDuration(startedAt);
       set({ dotnetStatus });
+      if (dotnetStatus.installed) {
+        get().pushToast(
+          "success",
+          `.NET ${dotnetStatus.detected_versions[0] ?? "8.0"} Runtime detected.`,
+        );
+      } else {
+        get().pushToast("warning", ".NET 8.0 Runtime was not detected.");
+      }
     } catch (err) {
+      await ensureMinDuration(startedAt);
       get().pushToast("error", errorMessage(err));
+    } finally {
+      set({ checkingDotnet: false });
     }
   },
 

@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use red_river_sync_lib::layout::AppDataLayout;
 use red_river_sync_lib::ledger::{DeployedFile, DeploymentLedger};
 use red_river_sync_lib::platform::macos::create_mock_game_dir;
-use red_river_sync_lib::quarantine::{detect_unmanaged_files, quarantine_unmanaged_files};
+use red_river_sync_lib::quarantine::{
+    detect_unmanaged_files, list_quarantined_files, quarantine_unmanaged_files,
+    restore_quarantined_files,
+};
 use tempfile::TempDir;
 
 #[test]
@@ -130,4 +133,31 @@ fn quarantine_is_noop_when_game_dir_has_no_unmanaged_files() {
 
     assert!(report.quarantined_files.is_empty());
     assert!(!layout.pre_existing_backup_dir().exists());
+}
+
+#[test]
+fn restores_quarantined_files_back_into_game_directory() {
+    let temp = TempDir::new().unwrap();
+    let install = create_mock_game_dir(temp.path()).unwrap();
+    let layout = AppDataLayout::new(temp.path().join("RedRiverSync"));
+    let ledger = DeploymentLedger::default();
+    let backup_dir = layout.pre_existing_backup_dir();
+
+    let pak = install.mods_dir.join("MyManual_P.pak");
+    fs::write(&pak, b"manual-pak").unwrap();
+    let lua = install.ue4ss_dir.join("Mods/MyLua/scripts/main.lua");
+    fs::create_dir_all(lua.parent().unwrap()).unwrap();
+    fs::write(&lua, b"print('hi')").unwrap();
+
+    let q_report = quarantine_unmanaged_files(&install, &ledger, &backup_dir).unwrap();
+    assert_eq!(q_report.quarantined_files.len(), 2);
+    assert!(!pak.exists());
+    assert!(!lua.exists());
+    assert_eq!(list_quarantined_files(&backup_dir).unwrap().len(), 2);
+
+    let r_report = restore_quarantined_files(&install, &backup_dir).unwrap();
+    assert_eq!(r_report.quarantined_files.len(), 2);
+    assert_eq!(fs::read(&pak).unwrap(), b"manual-pak");
+    assert_eq!(fs::read(&lua).unwrap(), b"print('hi')");
+    assert!(list_quarantined_files(&backup_dir).unwrap().is_empty());
 }

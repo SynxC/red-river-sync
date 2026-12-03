@@ -1,4 +1,4 @@
-# Red River Sync
+# <img src="public/logo.png" alt="Red River Sync" width="38" align="absmiddle" /> Red River Sync
 
 **Red River Sync** is a lightweight Windows desktop application (Tauri v2 + Rust + React) that keeps a co-op squad on identical *Incursion Red River* **Mod Entries**, UE4SS setup, merged `.pak` assets, and tuned **Synced Configs**.
 
@@ -21,7 +21,7 @@
 
 ## Quick Start (Players)
 
-1. Download and install the latest Windows installer (`.exe` or `.msi`) from [GitHub Releases](https://github.com/SynxC/red-river-sync/releases).
+1. Download either the Windows installer (`-setup.exe`, recommended for automatic updates) or the standalone portable executable (`Red-River-Sync-portable.exe`, no installation required) from [GitHub Releases](https://github.com/SynxC/red-river-sync/releases).
 2. Open **Settings**:
    - Confirm your *Incursion Red River* Steam installation was auto-detected (or set a manual override path).
    - Paste your **Squad Pack** GitHub repository URL (and optional GitHub PAT if the repo is private).

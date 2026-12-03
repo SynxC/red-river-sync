@@ -8,11 +8,13 @@ import {
   type AppUpdateCheckResult,
   type ConfigSyncReport,
   type CuratorUpdateReport,
+  type DirectoryStatus,
   type DotnetRuntimeStatus,
   type ExportSquadPackReport,
   type ExportSquadPackRequest,
   type GameInstall,
   type IntakeResult,
+  type KnownDirectoryTarget,
   type LaunchGameResult,
   type LaunchPreflightReport,
   type MergeRunReport,
@@ -75,6 +77,18 @@ export const tauriApi = {
 
   quarantinePreExistingFiles(): Promise<QuarantineReport> {
     return invoke<QuarantineReport>("quarantine_pre_existing_files");
+  },
+
+  getDirectoryStatus(): Promise<DirectoryStatus> {
+    return invoke<DirectoryStatus>("get_directory_status");
+  },
+
+  openKnownDirectory(target: KnownDirectoryTarget): Promise<void> {
+    return invoke<void>("open_known_directory", { target });
+  },
+
+  restoreQuarantinedFiles(): Promise<QuarantineReport> {
+    return invoke<QuarantineReport>("restore_quarantined_files");
   },
 
   fetchSquadPack(): Promise<SquadPackSyncSnapshot> {

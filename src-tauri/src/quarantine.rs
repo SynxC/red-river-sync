@@ -89,6 +89,68 @@ pub fn quarantine_unmanaged_files(
     })
 }
 
+pub fn list_quarantined_files(backup_root: &Path) -> Result<Vec<PathBuf>, QuarantineError> {
+    if !backup_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    collect_files_recursive(backup_root, backup_root, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+pub fn restore_quarantined_files(
+    install: &GameInstall,
+    backup_root: &Path,
+) -> Result<QuarantineReport, QuarantineError> {
+    let files = list_quarantined_files(backup_root)?;
+    if files.is_empty() {
+        return Ok(QuarantineReport {
+            backup_dir: backup_root.to_path_buf(),
+            quarantined_files: Vec::new(),
+        });
+    }
+
+    let mut restored = Vec::with_capacity(files.len());
+    for rel_path in files {
+        let src = backup_root.join(&rel_path);
+        let dst = install.project_dir.join(&rel_path);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        move_file(&src, &dst)?;
+        restored.push(rel_path);
+    }
+
+    prune_empty_subdirs(backup_root)?;
+
+    Ok(QuarantineReport {
+        backup_dir: backup_root.to_path_buf(),
+        quarantined_files: restored,
+    })
+}
+
+fn collect_files_recursive(
+    dir: &Path,
+    base: &Path,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), QuarantineError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            collect_files_recursive(&path, base, out)?;
+        } else if file_type.is_file() {
+            let rel = path
+                .strip_prefix(base)
+                .map_err(|_| QuarantineError::OutsideProjectDir(path.clone()))?;
+            out.push(rel.to_path_buf());
+        }
+    }
+    Ok(())
+}
+
 fn move_file(src: &Path, dst: &Path) -> io::Result<()> {
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),

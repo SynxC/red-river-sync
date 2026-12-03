@@ -7,6 +7,7 @@ import { Header } from "./components/Header";
 import { ModsView } from "./components/ModsView";
 import { SettingsView } from "./components/SettingsView";
 import { SyncView } from "./components/SyncView";
+import { TitleBar } from "./components/TitleBar";
 import { ToastStack } from "./components/ToastStack";
 import { isTauriRuntime, tauriApi } from "./lib/tauri";
 import { useAppStore } from "./store/useAppStore";
@@ -40,6 +41,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0D0E12] text-zinc-100">
+      <TitleBar />
       <Header />
       <DropOverlay />
       <ToastStack />

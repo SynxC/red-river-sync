@@ -33,8 +33,14 @@ use crate::nxm::NxmLink;
 use crate::nxm_registry::{
     platform_nxm_registrar, InMemoryNxmRegistryStore, NxmProtocolStatus, NxmRegistrationState,
 };
-use crate::platform::{current_platform, open_external_url as platform_open_url, GameInstall};
-use crate::quarantine::{detect_unmanaged_files, quarantine_unmanaged_files, QuarantineReport};
+use crate::platform::{
+    current_platform, open_directory as platform_open_directory,
+    open_external_url as platform_open_url, GameInstall,
+};
+use crate::quarantine::{
+    detect_unmanaged_files, list_quarantined_files, quarantine_unmanaged_files,
+    restore_quarantined_files as run_restore_quarantined_files, QuarantineReport,
+};
 use crate::settings::AppSettings;
 use crate::staging::sha256_file;
 use crate::vanilla::{disable_vanilla_mode, enable_vanilla_mode, VanillaReport};
@@ -224,6 +230,119 @@ pub fn quarantine_pre_existing_files(app: AppHandle) -> Result<QuarantineReport,
         DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
 
     quarantine_unmanaged_files(&ctx.install, &ledger, &ctx.layout.pre_existing_backup_dir())
+        .map_err(|err| err.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryStatus {
+    pub game_root: Option<String>,
+    pub game_root_exists: bool,
+    pub paks_dir: Option<String>,
+    pub paks_dir_exists: bool,
+    pub mods_dir: Option<String>,
+    pub mods_dir_exists: bool,
+    pub ue4ss_mods_dir: Option<String>,
+    pub ue4ss_mods_dir_exists: bool,
+    pub quarantine_dir: String,
+    pub quarantine_dir_exists: bool,
+    pub quarantined_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnownDirectoryTarget {
+    GameRoot,
+    Paks,
+    PaksMods,
+    Ue4ssMods,
+    Quarantine,
+}
+
+#[tauri::command]
+pub fn get_directory_status(app: AppHandle) -> Result<DirectoryStatus, String> {
+    let layout = app_data_layout(&app)?;
+    let settings = AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
+    let install = resolve_install_for_settings(&settings).ok();
+
+    let quarantine_dir = layout.pre_existing_backup_dir();
+    let quarantine_dir_exists = quarantine_dir.is_dir();
+    let quarantined_files = list_quarantined_files(&quarantine_dir)
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(normalize_rel_path)
+        .collect();
+
+    if let Some(install) = install {
+        let ue4ss_mods = install.ue4ss_dir.join("Mods");
+        Ok(DirectoryStatus {
+            game_root_exists: install.game_root.is_dir(),
+            game_root: Some(install.game_root.to_string_lossy().into_owned()),
+            paks_dir_exists: install.paks_dir.is_dir(),
+            paks_dir: Some(install.paks_dir.to_string_lossy().into_owned()),
+            mods_dir_exists: install.mods_dir.is_dir(),
+            mods_dir: Some(install.mods_dir.to_string_lossy().into_owned()),
+            ue4ss_mods_dir_exists: ue4ss_mods.is_dir(),
+            ue4ss_mods_dir: Some(ue4ss_mods.to_string_lossy().into_owned()),
+            quarantine_dir: quarantine_dir.to_string_lossy().into_owned(),
+            quarantine_dir_exists,
+            quarantined_files,
+        })
+    } else {
+        Ok(DirectoryStatus {
+            game_root: None,
+            game_root_exists: false,
+            paks_dir: None,
+            paks_dir_exists: false,
+            mods_dir: None,
+            mods_dir_exists: false,
+            ue4ss_mods_dir: None,
+            ue4ss_mods_dir_exists: false,
+            quarantine_dir: quarantine_dir.to_string_lossy().into_owned(),
+            quarantine_dir_exists,
+            quarantined_files,
+        })
+    }
+}
+
+#[tauri::command]
+pub fn open_known_directory(app: AppHandle, target: KnownDirectoryTarget) -> Result<(), String> {
+    let layout = app_data_layout(&app)?;
+    let path = match target {
+        KnownDirectoryTarget::Quarantine => {
+            let dir = layout.pre_existing_backup_dir();
+            if !dir.is_dir() {
+                fs::create_dir_all(&dir)
+                    .map_err(|err| format!("failed to create quarantine directory: {err}"))?;
+            }
+            dir
+        }
+        _ => {
+            let settings =
+                AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
+            let install = resolve_install_for_settings(&settings)?;
+            match target {
+                KnownDirectoryTarget::GameRoot => install.game_root,
+                KnownDirectoryTarget::Paks => install.paks_dir,
+                KnownDirectoryTarget::PaksMods => {
+                    if install.mods_dir.is_dir() {
+                        install.mods_dir
+                    } else {
+                        install.paks_dir
+                    }
+                }
+                KnownDirectoryTarget::Ue4ssMods => install.ue4ss_dir.join("Mods"),
+                KnownDirectoryTarget::Quarantine => unreachable!(),
+            }
+        }
+    };
+
+    platform_open_directory(&path).map_err(|err| format!("failed to open directory: {err}"))
+}
+
+#[tauri::command]
+pub fn restore_quarantined_files(app: AppHandle) -> Result<QuarantineReport, String> {
+    let ctx = load_command_context(&app)?;
+    run_restore_quarantined_files(&ctx.install, &ctx.layout.pre_existing_backup_dir())
         .map_err(|err| err.to_string())
 }
 

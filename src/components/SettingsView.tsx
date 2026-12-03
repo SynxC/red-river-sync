@@ -3,11 +3,13 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  FolderOpen,
   FolderSearch,
   Info,
   KeyRound,
   Link2,
   RefreshCw,
+  RotateCcw,
   Save,
   Terminal,
   Wrench,
@@ -24,7 +26,12 @@ export function SettingsView() {
   const settings = useAppStore((s) => s.settings);
   const platform = useAppStore((s) => s.platform);
   const gameInstall = useAppStore((s) => s.gameInstall);
+  const directoryStatus = useAppStore((s) => s.directoryStatus);
+  const restoringQuarantine = useAppStore((s) => s.restoringQuarantine);
   const dotnetStatus = useAppStore((s) => s.dotnetStatus);
+  const checkingDotnet = useAppStore((s) => s.checkingDotnet);
+  const redetectingGame = useAppStore((s) => s.redetectingGame);
+  const fetchingSquadPack = useAppStore((s) => s.fetchingSquadPack);
   const nxmStatus = useAppStore((s) => s.nxmStatus);
   const nexusValidation = useAppStore((s) => s.nexusValidation);
   const verifyingNexusKey = useAppStore((s) => s.verifyingNexusKey);
@@ -42,6 +49,8 @@ export function SettingsView() {
   const refreshDotnetStatus = useAppStore((s) => s.refreshDotnetStatus);
   const refreshSquadPack = useAppStore((s) => s.refreshSquadPack);
   const openExternal = useAppStore((s) => s.openExternal);
+  const openDirectory = useAppStore((s) => s.openDirectory);
+  const restoreQuarantinedFiles = useAppStore((s) => s.restoreQuarantinedFiles);
   const checkAppUpdate = useAppStore((s) => s.checkAppUpdate);
   const downloadAndInstallUpdate = useAppStore(
     (s) => s.downloadAndInstallUpdate,
@@ -135,15 +144,17 @@ export function SettingsView() {
           </div>
           <button
             type="button"
-            disabled={Boolean(busyAction)}
+            disabled={redetectingGame || Boolean(busyAction)}
             onClick={() => {
               const trimmed = gamePath.trim();
               void redetectGameInstall(trimmed || null, !trimmed);
             }}
             className="px-3 py-1.5 rounded-xl border border-white/10 text-xs text-zinc-300 hover:bg-white/[0.05] transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
           >
-            <RefreshCw className="w-3 h-3" />
-            <span>Re-detect</span>
+            <RefreshCw
+              className={`w-3 h-3 ${redetectingGame ? "animate-spin" : ""}`}
+            />
+            <span>{redetectingGame ? "Detecting..." : "Re-detect"}</span>
           </button>
         </div>
 
@@ -166,6 +177,68 @@ export function SettingsView() {
               <span className="font-mono-tech text-emerald-300">
                 {gameInstall.steam_build_id ?? "Unavailable"}
               </span>
+            </div>
+            <div className="pt-2 mt-2 border-t border-white/[0.05] flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!directoryStatus?.game_root_exists}
+                onClick={() => void openDirectory("game_root")}
+                className="px-2.5 py-1 rounded-lg border border-white/10 text-[11px] text-zinc-300 hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+              >
+                <FolderOpen className="w-3 h-3" />
+                <span>Game Root</span>
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !(
+                    directoryStatus?.mods_dir_exists ||
+                    directoryStatus?.paks_dir_exists
+                  )
+                }
+                onClick={() => void openDirectory("paks_mods")}
+                className="px-2.5 py-1 rounded-lg border border-white/10 text-[11px] text-zinc-300 hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+              >
+                <FolderOpen className="w-3 h-3" />
+                <span>Paks (~mods)</span>
+              </button>
+              <button
+                type="button"
+                disabled={!directoryStatus?.ue4ss_mods_dir_exists}
+                onClick={() => void openDirectory("ue4ss_mods")}
+                title={
+                  directoryStatus?.ue4ss_mods_dir_exists
+                    ? "Open UE4SS Mods directory"
+                    : "UE4SS Mods folder does not exist yet"
+                }
+                className="px-2.5 py-1 rounded-lg border border-white/10 text-[11px] text-zinc-300 hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+              >
+                <FolderOpen className="w-3 h-3" />
+                <span>UE4SS Mods</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void openDirectory("quarantine")}
+                className="px-2.5 py-1 rounded-lg border border-white/10 text-[11px] text-zinc-300 hover:bg-white/[0.06] transition cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <FolderOpen className="w-3 h-3 text-amber-400/80" />
+                <span>
+                  Quarantine ({directoryStatus?.quarantined_files.length ?? 0})
+                </span>
+              </button>
+              {(directoryStatus?.quarantined_files.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  disabled={restoringQuarantine || Boolean(busyAction)}
+                  onClick={() => void restoreQuarantinedFiles()}
+                  className="px-2.5 py-1 rounded-lg border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] text-amber-200 transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>
+                    {restoringQuarantine ? "Restoring..." : "Restore Quarantined"}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -206,12 +279,16 @@ export function SettingsView() {
           {settings.squad_pack_url && (
             <button
               type="button"
-              disabled={Boolean(busyAction)}
+              disabled={fetchingSquadPack || Boolean(busyAction)}
               onClick={() => void refreshSquadPack()}
               className="px-3 py-1.5 rounded-xl border border-white/10 text-xs text-zinc-300 hover:bg-white/[0.05] transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
             >
-              <RefreshCw className="w-3 h-3" />
-              <span>Fetch Manifest</span>
+              <RefreshCw
+                className={`w-3 h-3 ${fetchingSquadPack ? "animate-spin" : ""}`}
+              />
+              <span>
+                {fetchingSquadPack ? "Fetching..." : "Fetch Manifest"}
+              </span>
             </button>
           )}
         </div>
@@ -438,11 +515,14 @@ export function SettingsView() {
             )}
             <button
               type="button"
+              disabled={checkingDotnet}
               onClick={() => void refreshDotnetStatus()}
-              className="p-1.5 rounded-lg border border-white/10 text-zinc-400 hover:text-white hover:bg-white/[0.05] transition cursor-pointer"
+              className="p-1.5 rounded-lg border border-white/10 text-zinc-400 hover:text-white hover:bg-white/[0.05] transition cursor-pointer disabled:opacity-50"
               title="Re-check .NET 8.0 Runtime"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${checkingDotnet ? "animate-spin" : ""}`}
+              />
             </button>
           </div>
         </div>

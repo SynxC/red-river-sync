@@ -91,3 +91,31 @@ pub fn open_external_url(url: &str) -> Result<(), PlatformError> {
 
     Ok(())
 }
+
+pub fn open_directory(path: &Path) -> Result<(), PlatformError> {
+    use std::process::Command;
+
+    if !path.is_dir() {
+        return Err(PlatformError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("directory does not exist: {}", path.display()),
+        )));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(path).spawn()?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer").arg(path).spawn()?;
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        Command::new("xdg-open").arg(path).spawn()?;
+    }
+
+    Ok(())
+}

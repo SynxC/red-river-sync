@@ -6,9 +6,11 @@ import {
   ChevronUp,
   ExternalLink,
   FileCode2,
+  FolderOpen,
   Layers,
   Play,
   RefreshCw,
+  RotateCcw,
   Settings as SettingsIcon,
   ShieldAlert,
   X,
@@ -33,9 +35,12 @@ export function SyncView() {
   const gameInstall = useAppStore((s) => s.gameInstall);
   const vanillaMode = useAppStore((s) => s.vanillaMode);
   const busyAction = useAppStore((s) => s.busyAction);
+  const fetchingSquadPack = useAppStore((s) => s.fetchingSquadPack);
   const unmanagedFiles = useAppStore((s) => s.unmanagedFiles);
   const quarantineDismissed = useAppStore((s) => s.quarantineDismissed);
   const quarantining = useAppStore((s) => s.quarantining);
+  const restoringQuarantine = useAppStore((s) => s.restoringQuarantine);
+  const directoryStatus = useAppStore((s) => s.directoryStatus);
   const settings = useAppStore((s) => s.settings);
   const launchPreflight = useAppStore((s) => s.launchPreflight);
   const launchingGame = useAppStore((s) => s.launchingGame);
@@ -45,6 +50,8 @@ export function SyncView() {
   const syncConfigs = useAppStore((s) => s.syncConfigs);
   const runMerger = useAppStore((s) => s.runMerger);
   const confirmQuarantine = useAppStore((s) => s.confirmQuarantine);
+  const restoreQuarantinedFiles = useAppStore((s) => s.restoreQuarantinedFiles);
+  const openDirectory = useAppStore((s) => s.openDirectory);
   const dismissQuarantinePrompt = useAppStore((s) => s.dismissQuarantinePrompt);
   const openExternal = useAppStore((s) => s.openExternal);
   const requestLaunchGame = useAppStore((s) => s.requestLaunchGame);
@@ -239,8 +246,12 @@ export function SyncView() {
                 onClick={() => void refreshSquadPack()}
                 className="flex-1 px-3.5 py-2 rounded-xl border border-white/10 text-xs text-zinc-300 hover:bg-white/[0.05] transition cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Refresh Pack</span>
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${fetchingSquadPack ? "animate-spin" : ""}`}
+                />
+                <span>
+                  {fetchingSquadPack ? "Refreshing..." : "Refresh Pack"}
+                </span>
               </button>
             )}
             {primaryIsSyncOrMerge && (
@@ -267,6 +278,100 @@ export function SyncView() {
           </div>
         </div>
       </section>
+
+      {/* Quick Folders & Quarantine Bar */}
+      {(gameInstall || directoryStatus) && (
+        <section className="flex flex-wrap items-center justify-between gap-2.5 px-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!directoryStatus?.game_root_exists}
+              onClick={() => void openDirectory("game_root")}
+              title={
+                directoryStatus?.game_root_exists
+                  ? `Open ${directoryStatus.game_root}`
+                  : "Game folder not detected"
+              }
+              className="px-3 py-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.06] text-xs text-zinc-300 hover:text-white transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Game Folder</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                !(
+                  directoryStatus?.mods_dir_exists ||
+                  directoryStatus?.paks_dir_exists
+                )
+              }
+              onClick={() => void openDirectory("paks_mods")}
+              title={
+                directoryStatus?.mods_dir_exists
+                  ? `Open ${directoryStatus.mods_dir}`
+                  : directoryStatus?.paks_dir_exists
+                    ? `Open ${directoryStatus.paks_dir}`
+                    : "Paks folder does not exist yet"
+              }
+              className="px-3 py-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.06] text-xs text-zinc-300 hover:text-white transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Paks (~mods)</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!directoryStatus?.ue4ss_mods_dir_exists}
+              onClick={() => void openDirectory("ue4ss_mods")}
+              title={
+                directoryStatus?.ue4ss_mods_dir_exists
+                  ? `Open ${directoryStatus.ue4ss_mods_dir}`
+                  : "UE4SS Mods folder does not exist yet"
+              }
+              className="px-3 py-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.06] text-xs text-zinc-300 hover:text-white transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
+              <span>UE4SS Mods</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void openDirectory("quarantine")}
+              title={
+                directoryStatus?.quarantine_dir
+                  ? `Open ${directoryStatus.quarantine_dir}`
+                  : "Open quarantine backup folder"
+              }
+              className="px-3 py-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.06] text-xs text-zinc-300 hover:text-white transition cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-amber-400/80" />
+              <span>Quarantine</span>
+              {(directoryStatus?.quarantined_files.length ?? 0) > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-semibold">
+                  {directoryStatus?.quarantined_files.length}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {(directoryStatus?.quarantined_files.length ?? 0) > 0 && (
+            <button
+              type="button"
+              disabled={restoringQuarantine || Boolean(busyAction)}
+              onClick={() => void restoreQuarantinedFiles()}
+              className="px-3 py-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-xs text-amber-200 font-medium transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>
+                {restoringQuarantine
+                  ? "Restoring..."
+                  : `Restore Quarantined (${directoryStatus?.quarantined_files.length})`}
+              </span>
+            </button>
+          )}
+        </section>
+      )}
 
       {/* Steam Build Mismatch Alert */}
       {buildMismatch && !vanillaMode && (
