@@ -1,16 +1,65 @@
 pub mod deploy;
 pub mod diff;
 pub mod github;
+pub mod intake;
 pub mod layout;
 pub mod ledger;
 pub mod manifest;
 pub mod mods_txt;
+pub mod nexus;
+pub mod nxm;
+pub mod nxm_registry;
 pub mod platform;
 pub mod quarantine;
 pub mod staging;
 pub mod vanilla;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
+use tauri_plugin_deep_link::DeepLinkExt;
+
+use crate::nxm::{extract_nxm_links_from_args, NxmLink, PendingNxmLinks};
+
+pub const NXM_LINK_RECEIVED_EVENT: &str = "nxm-link-received";
+
+fn emit_nxm_link(app: &tauri::AppHandle, link: &NxmLink) {
+    let _ = app.emit(NXM_LINK_RECEIVED_EVENT, link);
+}
+
+fn emit_nxm_urls<I, S>(app: &tauri::AppHandle, urls: I)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    for raw in urls {
+        if let Ok(link) = NxmLink::parse(raw.as_ref()) {
+            emit_nxm_link(app, &link);
+        }
+    }
+}
+
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Dev-mode `nxm://` simulator command (primarily for macOS local development)
+/// that parses an `nxm://` URL and emits `nxm-link-received` through the same
+/// event channel as OS deep-link invocations.
+#[tauri::command]
+fn simulate_nxm_link(app: tauri::AppHandle, raw_url: String) -> Result<NxmLink, String> {
+    let link = NxmLink::parse(&raw_url).map_err(|err| err.to_string())?;
+    emit_nxm_link(&app, &link);
+    Ok(link)
+}
+
+/// Drains any cold-start `nxm://` links captured from CLI arguments or
+/// `tauri-plugin-deep-link` before the frontend mounted its event listener.
+#[tauri::command]
+fn take_pending_nxm_links(state: tauri::State<'_, PendingNxmLinks>) -> Vec<NxmLink> {
+    state.drain()
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,16 +69,50 @@ pub fn run() {
     // to the running instance (per Tauri v2 docs & ADR 0003).
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            focus_main_window(app);
+            emit_nxm_urls(app, &args);
         }));
     }
 
     builder
+        .manage(PendingNxmLinks::default())
         .plugin(tauri_plugin_deep_link::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let pending = app.state::<PendingNxmLinks>();
+
+            // Because static `schemes` are omitted from `tauri.conf.json` (ADR 0003),
+            // capture cold-start `nxm://` URLs from both `std::env::args()` and
+            // `deep_link().get_current()`, queuing them for the frontend to drain on mount.
+            let cli_args: Vec<String> = std::env::args().collect();
+            let mut startup_links = extract_nxm_links_from_args(&cli_args);
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls {
+                    if let Ok(link) = NxmLink::parse(url.as_str()) {
+                        if !startup_links.contains(&link) {
+                            startup_links.push(link);
+                        }
+                    }
+                }
+            }
+            for link in startup_links {
+                pending.push_unique(link.clone());
+                emit_nxm_link(&handle, &link);
+            }
+
+            let listener_handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                focus_main_window(&listener_handle);
+                emit_nxm_urls(&listener_handle, event.urls().iter().map(|u| u.as_str()));
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            simulate_nxm_link,
+            take_pending_nxm_links
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Red River Sync");
 }
