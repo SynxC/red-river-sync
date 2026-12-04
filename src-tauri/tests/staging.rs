@@ -188,3 +188,102 @@ fn stages_extensionless_sha256_cached_zip_archive_by_magic_bytes() {
         b"cached-payload"
     );
 }
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Builds a valid uncompressed (Store) RAR4 archive fixture for integration tests.
+fn write_rar4_fixture(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut out = Vec::new();
+    // RAR4 marker block
+    out.extend_from_slice(&[0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00]);
+
+    // Main archive header (13 bytes)
+    let mut main_body = Vec::with_capacity(11);
+    main_body.push(0x73); // HEAD_TYPE = MAIN_HEAD
+    main_body.extend_from_slice(&0u16.to_le_bytes()); // HEAD_FLAGS
+    main_body.extend_from_slice(&13u16.to_le_bytes()); // HEAD_SIZE
+    main_body.extend_from_slice(&0u16.to_le_bytes()); // RESERVED1
+    main_body.extend_from_slice(&0u32.to_le_bytes()); // RESERVED2
+    let main_crc = (crc32(&main_body) & 0xFFFF) as u16;
+    out.extend_from_slice(&main_crc.to_le_bytes());
+    out.extend_from_slice(&main_body);
+
+    for (name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let head_size = (32 + name_bytes.len()) as u16;
+        let mut body = Vec::with_capacity(head_size as usize - 2);
+        body.push(0x74); // HEAD_TYPE = FILE_HEAD
+        body.extend_from_slice(&0x8000u16.to_le_bytes()); // HEAD_FLAGS (LONG_BLOCK)
+        body.extend_from_slice(&head_size.to_le_bytes()); // HEAD_SIZE
+        body.extend_from_slice(&(data.len() as u32).to_le_bytes()); // PACK_SIZE
+        body.extend_from_slice(&(data.len() as u32).to_le_bytes()); // UNP_SIZE
+        body.push(2); // HOST_OS = Windows
+        body.extend_from_slice(&crc32(data).to_le_bytes()); // FILE_CRC
+        body.extend_from_slice(&0u32.to_le_bytes()); // FTIME
+        body.push(29); // UNP_VER
+        body.push(0x30); // METHOD = Store
+        body.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes()); // NAME_SIZE
+        body.extend_from_slice(&0x20u32.to_le_bytes()); // ATTR
+        body.extend_from_slice(name_bytes);
+
+        let file_head_crc = (crc32(&body) & 0xFFFF) as u16;
+        out.extend_from_slice(&file_head_crc.to_le_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(data);
+    }
+
+    // End of archive block
+    out.extend_from_slice(&[0xC4, 0x3D, 0x7B, 0x00, 0x40, 0x07, 0x00]);
+    fs::write(path, out).unwrap();
+}
+
+#[test]
+fn stages_verified_rar_archive_into_staged_mod_version_dir() {
+    let temp = TempDir::new().unwrap();
+    let layout = AppDataLayout::new(temp.path().join("RedRiverSync"));
+    let archive_path = temp.path().join("drugs-plus.rar");
+
+    write_rar4_fixture(
+        &archive_path,
+        &[("Pakchunk64-DrugsPlus_P.pak", b"rar-pak-payload")],
+    );
+
+    let expected_sha256 = sha256_file(&archive_path).unwrap();
+    let staged_dir =
+        stage_archive(&layout, &archive_path, &expected_sha256, "drugs-plus", "3").unwrap();
+
+    assert_eq!(staged_dir, layout.staged_dir("drugs-plus", "3"));
+    assert_eq!(
+        fs::read(staged_dir.join("Pakchunk64-DrugsPlus_P.pak")).unwrap(),
+        b"rar-pak-payload"
+    );
+}
+
+#[test]
+fn rejects_rar_path_traversal_and_leaves_no_staged_files() {
+    let temp = TempDir::new().unwrap();
+    let layout = AppDataLayout::new(temp.path().join("RedRiverSync"));
+    let archive_path = temp.path().join("malicious.rar");
+
+    write_rar4_fixture(
+        &archive_path,
+        &[("../escaped.txt", b"pwned")],
+    );
+
+    let sha = sha256_file(&archive_path).unwrap();
+    let err = stage_archive(&layout, &archive_path, &sha, "evil-rar", "1.0.0").unwrap_err();
+
+    assert!(matches!(err, StagingError::UnsafeArchivePath(_)));
+    assert!(!layout.staged_dir("evil-rar", "1.0.0").exists());
+    assert!(!layout.staged_root().join("evil-rar/escaped.txt").exists());
+}

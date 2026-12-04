@@ -78,7 +78,9 @@ async fn validates_personal_api_key_and_tracks_rate_limit_headers() {
                 "user_id": 424242,
                 "key": "secret-key-123",
                 "name": "SquadCurator",
+                "is_premium": false,
                 "is_premium?": false,
+                "is_supporter": true,
                 "is_supporter?": true,
                 "email": "curator@example.com",
                 "profile_url": "https://www.nexusmods.com/users/424242"

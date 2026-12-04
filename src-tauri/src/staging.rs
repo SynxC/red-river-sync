@@ -16,6 +16,7 @@ static STAGING_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 enum ArchiveFormat {
     Zip,
     SevenZ,
+    Rar,
 }
 
 #[derive(Debug, Error)]
@@ -32,6 +33,8 @@ pub enum StagingError {
     Zip(#[from] zip::result::ZipError),
     #[error("7z extraction error: {0}")]
     SevenZ(#[from] sevenz_rust::Error),
+    #[error("rar extraction error: {0}")]
+    Rar(String),
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 }
@@ -97,6 +100,7 @@ pub fn stage_archive(
     let extract_result = match format {
         ArchiveFormat::Zip => extract_zip(archive_path, &temp_dir),
         ArchiveFormat::SevenZ => extract_7z(archive_path, &temp_dir),
+        ArchiveFormat::Rar => extract_rar(archive_path, &temp_dir),
     };
 
     if let Err(err) = extract_result {
@@ -124,7 +128,7 @@ fn validate_single_segment(segment: &str) -> Result<(), StagingError> {
 }
 
 fn detect_archive_format(archive_path: &Path) -> Result<ArchiveFormat, StagingError> {
-    let mut header = [0u8; 6];
+    let mut header = [0u8; 8];
     let mut file = File::open(archive_path)?;
     let bytes_read = file.read(&mut header)?;
 
@@ -133,8 +137,15 @@ fn detect_archive_format(archive_path: &Path) -> Result<ArchiveFormat, StagingEr
     {
         return Ok(ArchiveFormat::Zip);
     }
-    if bytes_read >= 6 && header == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] {
+    if bytes_read >= 6 && header[..6] == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] {
         return Ok(ArchiveFormat::SevenZ);
+    }
+    // RAR4: 52 61 72 21 1A 07 00
+    // RAR5: 52 61 72 21 1A 07 01 00
+    if (bytes_read >= 7 && header[..7] == [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00])
+        || (bytes_read >= 8 && header[..8] == [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00])
+    {
+        return Ok(ArchiveFormat::Rar);
     }
 
     Err(StagingError::UnsupportedArchiveFormat(
@@ -223,5 +234,49 @@ fn extract_7z(archive_path: &Path, target_dir: &Path) -> Result<(), StagingError
         return Err(StagingError::UnsafeArchivePath(bad));
     }
     result?;
+    Ok(())
+}
+
+fn extract_rar(archive_path: &Path, target_dir: &Path) -> Result<(), StagingError> {
+    fs::create_dir_all(target_dir)?;
+
+    let mut archive = unrar::Archive::new(archive_path)
+        .open_for_processing()
+        .map_err(|err| StagingError::Rar(err.to_string()))?;
+
+    while let Some(header) = archive
+        .read_header()
+        .map_err(|err| StagingError::Rar(err.to_string()))?
+    {
+        let raw_name = header.entry().filename.to_string_lossy().into_owned();
+        let rel_path = sanitize_archive_rel_path(&raw_name)?;
+
+        if rel_path.as_os_str().is_empty() {
+            archive = header
+                .skip()
+                .map_err(|err| StagingError::Rar(err.to_string()))?;
+            continue;
+        }
+
+        let out_path = target_dir.join(&rel_path);
+        if header.entry().is_directory() {
+            fs::create_dir_all(&out_path)?;
+            archive = header
+                .skip()
+                .map_err(|err| StagingError::Rar(err.to_string()))?;
+        } else if header.entry().is_file() {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            archive = header
+                .extract_to(&out_path)
+                .map_err(|err| StagingError::Rar(err.to_string()))?;
+        } else {
+            archive = header
+                .skip()
+                .map_err(|err| StagingError::Rar(err.to_string()))?;
+        }
+    }
+
     Ok(())
 }

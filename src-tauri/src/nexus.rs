@@ -105,10 +105,14 @@ struct RawNexusUserValidation {
     user_id: u64,
     key: String,
     name: String,
-    #[serde(default, alias = "is_premium?")]
-    is_premium: bool,
-    #[serde(default, alias = "is_supporter?")]
-    is_supporter: bool,
+    #[serde(default)]
+    is_premium: Option<bool>,
+    #[serde(default, rename = "is_premium?")]
+    is_premium_legacy: Option<bool>,
+    #[serde(default)]
+    is_supporter: Option<bool>,
+    #[serde(default, rename = "is_supporter?")]
+    is_supporter_legacy: Option<bool>,
     #[serde(default)]
     email: Option<String>,
     #[serde(default)]
@@ -284,8 +288,8 @@ impl NexusClient {
             user_id: raw.user_id,
             key: raw.key,
             name: raw.name,
-            is_premium: raw.is_premium,
-            is_supporter: raw.is_supporter,
+            is_premium: raw.is_premium.or(raw.is_premium_legacy).unwrap_or(false),
+            is_supporter: raw.is_supporter.or(raw.is_supporter_legacy).unwrap_or(false),
             email: raw.email,
             profile_url: raw.profile_url,
             rate_limits,

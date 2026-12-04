@@ -111,7 +111,7 @@ export function SyncView() {
       : isClean
         ? `All ${syncedMods.length} mods, Synced Configs, UE4SS, and merged assets match the squad manifest.`
         : needsModCount > 0
-          ? "Download missing or outdated archives via Nexus (nxm://) or drop .zip / .7z files anywhere on this window."
+          ? "Download missing or outdated archives via Nexus (nxm://) or drop .zip / .7z / .rar files anywhere on this window."
           : configDrifts.length > 0
             ? "Apply the latest curator-tuned Synced Configs (always_sync backs up local files before overwriting)."
             : mergeRequired
@@ -598,7 +598,8 @@ export function SyncView() {
               <p className="text-xs text-zinc-400">
                 No mods are synced yet. Download mods above or drop{" "}
                 <span className="font-mono-tech text-zinc-200">.zip</span> /{" "}
-                <span className="font-mono-tech text-zinc-200">.7z</span>{" "}
+                <span className="font-mono-tech text-zinc-200">.7z</span> /{" "}
+                <span className="font-mono-tech text-zinc-200">.rar</span>{" "}
                 archives anywhere on this window.
               </p>
             </div>

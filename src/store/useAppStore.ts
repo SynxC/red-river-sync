@@ -520,11 +520,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       return;
     }
-    const archives = paths.filter((p) => /\.(zip|7z)$/i.test(p));
+    const archives = paths.filter((p) => /\.(zip|7z|rar)$/i.test(p));
     if (archives.length === 0) {
       get().pushToast(
         "warning",
-        "Only .zip and .7z mod archives are supported.",
+        "Only .zip, .7z, and .rar mod archives are supported.",
       );
       return;
     }

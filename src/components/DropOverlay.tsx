@@ -68,8 +68,9 @@ export function DropOverlay() {
           Drop mod archives here
         </h2>
         <p className="text-xs text-zinc-400 leading-relaxed">
-          Drop <span className="font-mono-tech text-zinc-200">.zip</span> or{" "}
-          <span className="font-mono-tech text-zinc-200">.7z</span> files to
+          Drop <span className="font-mono-tech text-zinc-200">.zip</span>,{" "}
+          <span className="font-mono-tech text-zinc-200">.7z</span>, or{" "}
+          <span className="font-mono-tech text-zinc-200">.rar</span> files to
           verify SHA-256 against the active Squad Pack, stage, and deploy
           automatically.
         </p>
