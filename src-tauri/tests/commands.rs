@@ -61,6 +61,7 @@ fn build_sync_snapshot_computes_merge_fingerprint_and_diff_report() {
                 enable_in_mods_txt: None,
             }],
             configs: vec![],
+            expected_files: vec![],
         }],
     };
 

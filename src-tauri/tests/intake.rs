@@ -101,6 +101,7 @@ fn ingests_matching_dropped_zip_caches_stages_deploys_and_records_ledger() {
             },
         ],
         configs: vec![],
+        expected_files: vec![],
     });
 
     let mut ledger = DeploymentLedger::default();
@@ -175,6 +176,7 @@ fn rejects_unmatched_archive_without_modifying_staging_or_ledger() {
             enable_in_mods_txt: None,
         }],
         configs: vec![],
+        expected_files: vec![],
     });
 
     let mut ledger = DeploymentLedger::default();
@@ -222,6 +224,7 @@ fn rejects_intake_while_vanilla_mode_is_active() {
             enable_in_mods_txt: None,
         }],
         configs: vec![],
+        expected_files: vec![],
     });
 
     let mut ledger = DeploymentLedger {
@@ -268,6 +271,7 @@ fn ingests_matching_dropped_7z_archive() {
             enable_in_mods_txt: None,
         }],
         configs: vec![],
+        expected_files: vec![],
     });
 
     let mut ledger = DeploymentLedger::default();
@@ -314,6 +318,7 @@ fn upgrading_mod_via_intake_removes_orphaned_files_from_previous_version() {
             enable_in_mods_txt: None,
         }],
         configs: vec![],
+        expected_files: vec![],
     });
 
     let mut ledger = DeploymentLedger::default();
@@ -346,6 +351,7 @@ fn upgrading_mod_via_intake_removes_orphaned_files_from_previous_version() {
             enable_in_mods_txt: None,
         }],
         configs: vec![],
+        expected_files: vec![],
     });
 
     ingest_dropped_archive(&v2_zip, &v2_manifest, &install, &layout, &mut ledger).unwrap();

@@ -48,6 +48,7 @@ export function SettingsView() {
   const simulateNxmLink = useAppStore((s) => s.simulateNxmLink);
   const refreshDotnetStatus = useAppStore((s) => s.refreshDotnetStatus);
   const refreshSquadPack = useAppStore((s) => s.refreshSquadPack);
+  const seedDevSandbox = useAppStore((s) => s.seedDevSandbox);
   const openExternal = useAppStore((s) => s.openExternal);
   const openDirectory = useAppStore((s) => s.openDirectory);
   const restoreQuarantinedFiles = useAppStore((s) => s.restoreQuarantinedFiles);
@@ -142,20 +143,34 @@ export function SettingsView() {
               </span>
             )}
           </div>
-          <button
-            type="button"
-            disabled={redetectingGame || Boolean(busyAction)}
-            onClick={() => {
-              const trimmed = gamePath.trim();
-              void redetectGameInstall(trimmed || null, !trimmed);
-            }}
-            className="px-3 py-1.5 rounded-xl border border-white/10 text-xs text-zinc-300 hover:bg-white/[0.05] transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
-          >
-            <RefreshCw
-              className={`w-3 h-3 ${redetectingGame ? "animate-spin" : ""}`}
-            />
-            <span>{redetectingGame ? "Detecting..." : "Re-detect"}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {platform?.is_mock_sandbox && (
+              <button
+                type="button"
+                disabled={Boolean(busyAction)}
+                onClick={() => void seedDevSandbox()}
+                title="Reset the macOS mock sandbox with a demo Squad Pack and sample pre-existing mods"
+                className="px-3 py-1.5 rounded-xl border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-xs text-sky-200 transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset Demo Sandbox</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={redetectingGame || Boolean(busyAction)}
+              onClick={() => {
+                const trimmed = gamePath.trim();
+                void redetectGameInstall(trimmed || null, !trimmed);
+              }}
+              className="px-3 py-1.5 rounded-xl border border-white/10 text-xs text-zinc-300 hover:bg-white/[0.05] transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              <RefreshCw
+                className={`w-3 h-3 ${redetectingGame ? "animate-spin" : ""}`}
+              />
+              <span>{redetectingGame ? "Detecting..." : "Re-detect"}</span>
+            </button>
+          </div>
         </div>
 
         {gameInstall ? (

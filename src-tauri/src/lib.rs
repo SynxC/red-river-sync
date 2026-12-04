@@ -1,3 +1,4 @@
+pub mod adopt;
 pub mod commands;
 pub mod curator;
 pub mod deploy;
@@ -140,11 +141,14 @@ pub fn run() {
             commands::save_settings,
             commands::detect_game_install,
             commands::scan_unmanaged_files,
+            commands::scan_existing_mods,
+            commands::adopt_existing_mods,
             commands::quarantine_pre_existing_files,
             commands::get_directory_status,
             commands::open_known_directory,
             commands::restore_quarantined_files,
             commands::fetch_squad_pack,
+            commands::seed_dev_sandbox,
             commands::compute_sync_diff,
             commands::sync_configs,
             commands::ingest_archive_file,

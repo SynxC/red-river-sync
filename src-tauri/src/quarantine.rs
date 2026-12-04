@@ -59,22 +59,54 @@ pub fn quarantine_unmanaged_files(
     backup_root: &Path,
 ) -> Result<QuarantineReport, QuarantineError> {
     let unmanaged = detect_unmanaged_files(install, ledger)?;
-    if unmanaged.is_empty() {
+    quarantine_rel_paths(install, &unmanaged, backup_root)
+}
+
+/// Quarantines only the intersection of `requested_rel_paths` and currently unmanaged
+/// files in `install`, ensuring tracked ledger files or unrequested paths are never moved.
+pub fn quarantine_selected_unmanaged_files(
+    install: &GameInstall,
+    ledger: &DeploymentLedger,
+    requested_rel_paths: &[String],
+    backup_root: &Path,
+) -> Result<QuarantineReport, QuarantineError> {
+    let unmanaged = detect_unmanaged_files(install, ledger)?;
+    let requested_set: std::collections::HashSet<String> = requested_rel_paths
+        .iter()
+        .map(|p| crate::ledger::normalize_rel_path(p).to_ascii_lowercase())
+        .collect();
+
+    let selected: Vec<PathBuf> = unmanaged
+        .into_iter()
+        .filter(|rel| {
+            requested_set.contains(&crate::ledger::normalize_rel_path(rel).to_ascii_lowercase())
+        })
+        .collect();
+
+    quarantine_rel_paths(install, &selected, backup_root)
+}
+
+fn quarantine_rel_paths(
+    install: &GameInstall,
+    rel_paths: &[PathBuf],
+    backup_root: &Path,
+) -> Result<QuarantineReport, QuarantineError> {
+    if rel_paths.is_empty() {
         return Ok(QuarantineReport {
             backup_dir: backup_root.to_path_buf(),
             quarantined_files: Vec::new(),
         });
     }
 
-    let mut quarantined = Vec::with_capacity(unmanaged.len());
-    for rel_path in unmanaged {
-        let src = install.project_dir.join(&rel_path);
-        let dst = backup_root.join(&rel_path);
+    let mut quarantined = Vec::with_capacity(rel_paths.len());
+    for rel_path in rel_paths {
+        let src = install.project_dir.join(rel_path);
+        let dst = backup_root.join(rel_path);
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent)?;
         }
         move_file(&src, &dst)?;
-        quarantined.push(rel_path);
+        quarantined.push(rel_path.clone());
     }
 
     for root in [&install.mods_dir, &install.logic_mods_dir, &install.ue4ss_dir] {

@@ -50,4 +50,5 @@ export interface ExportSquadPackReport {
   tested_steam_build_id: string;
   exported_configs: ExportedConfigFile[];
   missing_local_configs: string[];
+  fingerprinted_mods?: number;
 }

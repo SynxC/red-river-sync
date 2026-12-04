@@ -45,3 +45,36 @@ export interface SyncReport {
   build_mismatch: BuildMismatch | null;
   is_clean: boolean;
 }
+
+export type DetectionConfidence =
+  | "verified"
+  | "version_mismatch"
+  | "heuristic";
+
+export interface DetectedExistingMod {
+  mod_id: string;
+  mod_name: string;
+  expected_version: string;
+  confidence: DetectionConfidence;
+  matched_files: string[];
+  mismatched_files?: string[];
+  reason: string;
+}
+
+export interface ExistingModsScanReport {
+  detected_mods: DetectedExistingMod[];
+  remaining_unmanaged_files: string[];
+}
+
+export interface AdoptedModSummary {
+  mod_id: string;
+  mod_name: string;
+  version: string;
+  confidence: DetectionConfidence;
+  files_adopted: number;
+}
+
+export interface AdoptModsReport {
+  adopted_mods: AdoptedModSummary[];
+  total_files_adopted: number;
+}

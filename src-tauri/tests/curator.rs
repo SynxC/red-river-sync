@@ -119,6 +119,7 @@ fn nexus_mod(id: &str, name: &str, version: &str, mod_id: u64, file_id: u64) -> 
             enable_in_mods_txt: None,
         }],
         configs: vec![],
+        expected_files: vec![],
     }
 }
 
@@ -137,6 +138,7 @@ fn direct_mod(id: &str, name: &str, version: &str) -> ModEntry {
         sha256: dummy_sha('c'),
         install_rules: vec![],
         configs: vec![],
+        expected_files: vec![],
     }
 }
 

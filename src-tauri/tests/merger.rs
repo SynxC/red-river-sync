@@ -52,6 +52,7 @@ fn sample_mod(id: &str, version: &str, hash_char: char, enabled: bool, requires_
         sha256: hex_hash(hash_char),
         install_rules: vec![],
         configs: vec![],
+        expected_files: vec![],
     }
 }
 

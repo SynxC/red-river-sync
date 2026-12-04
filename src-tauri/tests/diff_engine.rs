@@ -72,6 +72,7 @@ fn sample_manifest() -> SquadPackManifest {
                     policy: ConfigPolicy::AlwaysSync,
                     sha256: HASH_CFG_ALWAYS.to_string(),
                 }],
+                expected_files: vec![],
             },
             ModEntry {
                 id: "squad-hud".to_string(),
@@ -96,6 +97,7 @@ fn sample_manifest() -> SquadPackManifest {
                     policy: ConfigPolicy::SeedOnce,
                     sha256: HASH_CFG_SEED.to_string(),
                 }],
+                expected_files: vec![],
             },
             ModEntry {
                 id: "disabled-optional".to_string(),
@@ -111,6 +113,7 @@ fn sample_manifest() -> SquadPackManifest {
                 sha256: HASH_MOD_B.to_string(),
                 install_rules: vec![],
                 configs: vec![],
+                expected_files: vec![],
             },
         ],
     }

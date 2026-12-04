@@ -7,6 +7,7 @@ import {
   type AppUpdateCheckResult,
   type CuratorUpdateReport,
   type DeployedMod,
+  type DetectedExistingMod,
   type DirectoryStatus,
   type DotnetRuntimeStatus,
   type ExportSquadPackReport,
@@ -60,6 +61,28 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
+async function fetchPostSyncState(
+  manifest: SquadPackManifest,
+  vanillaMode: boolean,
+  fallbackUnmanaged: string[],
+  fallbackModsTxt: ModsTxtSnapshot | null,
+) {
+  const [existingScan, modsTxt] = await Promise.all([
+    vanillaMode
+      ? Promise.resolve(null)
+      : tauriApi.scanExistingMods(manifest).catch(() => null),
+    tauriApi.readModsTxt().catch(() => fallbackModsTxt),
+  ]);
+  const unmanagedFiles = existingScan
+    ? existingScan.remaining_unmanaged_files
+    : await tauriApi.scanUnmanagedFiles().catch(() => fallbackUnmanaged);
+  return {
+    detectedExistingMods: existingScan?.detected_mods ?? [],
+    unmanagedFiles,
+    modsTxt,
+  };
+}
+
 interface AppState {
   activeTab: NavTab;
   initializing: boolean;
@@ -78,6 +101,9 @@ interface AppState {
   modsTxt: ModsTxtSnapshot | null;
 
   unmanagedFiles: string[];
+  detectedExistingMods: DetectedExistingMod[];
+  scanningExistingMods: boolean;
+  adoptingModIds: string[];
   quarantineDismissed: boolean;
   quarantining: boolean;
   restoringQuarantine: boolean;
@@ -115,12 +141,15 @@ interface AppState {
 
   initialize: () => Promise<void>;
   refreshSquadPack: () => Promise<void>;
+  seedDevSandbox: () => Promise<void>;
   recomputeDiff: () => Promise<void>;
   syncConfigs: () => Promise<void>;
   runMerger: () => Promise<void>;
   toggleVanillaMode: () => Promise<void>;
   confirmQuarantine: () => Promise<void>;
   restoreQuarantinedFiles: () => Promise<void>;
+  scanExistingMods: () => Promise<void>;
+  adoptExistingMods: (modIds: string[]) => Promise<void>;
   refreshDirectoryStatus: () => Promise<void>;
   openDirectory: (target: KnownDirectoryTarget) => Promise<void>;
   ingestArchives: (paths: string[]) => Promise<void>;
@@ -169,6 +198,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   modsTxt: null,
 
   unmanagedFiles: [],
+  detectedExistingMods: [],
+  scanningExistingMods: false,
+  adoptingModIds: [],
   quarantineDismissed: false,
   quarantining: false,
   restoringQuarantine: false,
@@ -287,6 +319,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       if (settings.squad_pack_url) {
         await get().refreshSquadPack();
+      } else if (platform.is_mock_sandbox) {
+        await get().seedDevSandbox();
       }
 
       const pendingLinks = await tauriApi
@@ -312,10 +346,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     try {
       const snapshot = await tauriApi.fetchSquadPack();
-      const [unmanaged, modsTxt] = await Promise.all([
-        tauriApi.scanUnmanagedFiles().catch(() => get().unmanagedFiles),
-        tauriApi.readModsTxt().catch(() => get().modsTxt),
-      ]);
+      const postSync = await fetchPostSyncState(
+        snapshot.manifest,
+        snapshot.report.vanilla_mode,
+        get().unmanagedFiles,
+        get().modsTxt,
+      );
       await ensureMinDuration(startedAt);
       set({
         manifest: snapshot.manifest,
@@ -323,8 +359,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         installedMods: snapshot.installed_mods,
         expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
         vanillaMode: snapshot.report.vanilla_mode,
-        unmanagedFiles: unmanaged,
-        modsTxt,
+        ...postSync,
       });
       get().pushToast(
         "success",
@@ -340,18 +375,66 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  seedDevSandbox: async () => {
+    if (!isTauriRuntime()) return;
+    set({
+      busyAction: "Seeding macOS Dev Sandbox Squad Pack...",
+      fetchingSquadPack: true,
+      lastError: null,
+    });
+    try {
+      const snapshot = await tauriApi.seedDevSandbox();
+      const [settings, postSync, directoryStatus] = await Promise.all([
+        tauriApi.loadSettings().catch(() => get().settings),
+        fetchPostSyncState(
+          snapshot.manifest,
+          snapshot.report.vanilla_mode,
+          [],
+          get().modsTxt,
+        ),
+        tauriApi.getDirectoryStatus().catch(() => get().directoryStatus),
+      ]);
+      set({
+        settings,
+        manifest: snapshot.manifest,
+        syncReport: snapshot.report,
+        installedMods: snapshot.installed_mods,
+        expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
+        vanillaMode: snapshot.report.vanilla_mode,
+        quarantineDismissed: false,
+        directoryStatus,
+        ...postSync,
+      });
+      get().pushToast(
+        "success",
+        `Seeded Dev Sandbox: ${snapshot.manifest.pack_name} v${snapshot.manifest.pack_version}`,
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ busyAction: null, fetchingSquadPack: false });
+    }
+  },
+
   recomputeDiff: async () => {
     const manifest = get().manifest;
     if (!manifest || !isTauriRuntime()) return;
     try {
       const snapshot = await tauriApi.computeSyncDiff(manifest);
-      const modsTxt = await tauriApi.readModsTxt().catch(() => get().modsTxt);
+      const postSync = await fetchPostSyncState(
+        manifest,
+        snapshot.report.vanilla_mode,
+        get().unmanagedFiles,
+        get().modsTxt,
+      );
       set({
         syncReport: snapshot.report,
         installedMods: snapshot.installed_mods,
         expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
         vanillaMode: snapshot.report.vanilla_mode,
-        modsTxt,
+        ...postSync,
       });
     } catch (err) {
       set({ lastError: errorMessage(err) });
@@ -438,10 +521,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   confirmQuarantine: async () => {
     if (!isTauriRuntime()) return;
+    const filesToQuarantine = get().unmanagedFiles;
+    if (filesToQuarantine.length === 0) return;
     set({ quarantining: true, lastError: null });
     try {
-      const report = await tauriApi.quarantinePreExistingFiles();
-      set({ unmanagedFiles: [], quarantineDismissed: false });
+      const report =
+        await tauriApi.quarantinePreExistingFiles(filesToQuarantine);
+      set({
+        unmanagedFiles: [],
+        quarantineDismissed: false,
+      });
       await get().refreshDirectoryStatus();
       get().pushToast(
         "success",
@@ -453,6 +542,52 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().pushToast("error", msg);
     } finally {
       set({ quarantining: false });
+    }
+  },
+
+  scanExistingMods: async () => {
+    const manifest = get().manifest;
+    if (!manifest || !isTauriRuntime() || get().vanillaMode) return;
+    set({ scanningExistingMods: true });
+    try {
+      const report = await tauriApi.scanExistingMods(manifest);
+      set({
+        detectedExistingMods: report.detected_mods,
+        unmanagedFiles: report.remaining_unmanaged_files,
+      });
+    } catch (err) {
+      get().pushToast("error", errorMessage(err));
+    } finally {
+      set({ scanningExistingMods: false });
+    }
+  },
+
+  adoptExistingMods: async (modIds) => {
+    const manifest = get().manifest;
+    if (!manifest || !isTauriRuntime() || modIds.length === 0) return;
+    set({
+      adoptingModIds: modIds,
+      busyAction:
+        modIds.length === 1
+          ? "Adopting existing mod..."
+          : `Adopting ${modIds.length} existing mods...`,
+      lastError: null,
+    });
+    try {
+      const report = await tauriApi.adoptExistingMods(manifest, modIds);
+      await get().recomputeDiff();
+      await get().refreshDirectoryStatus();
+      const modCount = report.adopted_mods.length;
+      get().pushToast(
+        "success",
+        `Adopted ${modCount} existing mod${modCount === 1 ? "" : "s"} (${report.total_files_adopted} file${report.total_files_adopted === 1 ? "" : "s"} staged & tracked).`,
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ adoptingModIds: [], busyAction: null });
     }
   },
 

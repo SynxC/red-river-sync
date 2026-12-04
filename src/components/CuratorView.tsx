@@ -468,6 +468,16 @@ export function CuratorView() {
                   {lastExportReport.exported_configs.length}
                 </span>
               </div>
+              {(lastExportReport.fingerprinted_mods ?? 0) > 0 && (
+                <div>
+                  <span className="text-zinc-500">
+                    Mods fingerprinted (expected_files):{" "}
+                  </span>
+                  <span className="font-mono-tech text-white">
+                    {lastExportReport.fingerprinted_mods}
+                  </span>
+                </div>
+              )}
             </div>
 
             {lastExportReport.exported_configs.length > 0 && (

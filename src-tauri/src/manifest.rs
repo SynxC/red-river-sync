@@ -94,6 +94,12 @@ pub struct SyncedConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpectedFile {
+    pub rel_path: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModEntry {
     pub id: String,
     pub name: String,
@@ -108,6 +114,8 @@ pub struct ModEntry {
     pub install_rules: Vec<InstallRule>,
     #[serde(default)]
     pub configs: Vec<SyncedConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_files: Vec<ExpectedFile>,
 }
 
 #[derive(Debug, Error)]
@@ -207,6 +215,18 @@ impl SquadPackManifest {
                 validate_sha256(
                     &format!("mods[{idx}].configs[{cfg_idx}].sha256"),
                     &cfg.sha256,
+                )?;
+            }
+
+            for (ef_idx, ef) in mod_entry.expected_files.iter().enumerate() {
+                validate_safe_rel_path(
+                    &format!("mods[{idx}].expected_files[{ef_idx}].rel_path"),
+                    &ef.rel_path,
+                    false,
+                )?;
+                validate_sha256(
+                    &format!("mods[{idx}].expected_files[{ef_idx}].sha256"),
+                    &ef.sha256,
                 )?;
             }
         }

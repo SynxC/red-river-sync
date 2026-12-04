@@ -4,12 +4,14 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 import {
   NXM_LINK_RECEIVED_EVENT,
+  type AdoptModsReport,
   type AppSettings,
   type AppUpdateCheckResult,
   type ConfigSyncReport,
   type CuratorUpdateReport,
   type DirectoryStatus,
   type DotnetRuntimeStatus,
+  type ExistingModsScanReport,
   type ExportSquadPackReport,
   type ExportSquadPackRequest,
   type GameInstall,
@@ -75,8 +77,26 @@ export const tauriApi = {
     return invoke<string[]>("scan_unmanaged_files");
   },
 
-  quarantinePreExistingFiles(): Promise<QuarantineReport> {
-    return invoke<QuarantineReport>("quarantine_pre_existing_files");
+  scanExistingMods(
+    manifest: SquadPackManifest,
+  ): Promise<ExistingModsScanReport> {
+    return invoke<ExistingModsScanReport>("scan_existing_mods", { manifest });
+  },
+
+  adoptExistingMods(
+    manifest: SquadPackManifest,
+    modIds: string[],
+  ): Promise<AdoptModsReport> {
+    return invoke<AdoptModsReport>("adopt_existing_mods", {
+      manifest,
+      modIds,
+    });
+  },
+
+  quarantinePreExistingFiles(relPaths?: string[]): Promise<QuarantineReport> {
+    return invoke<QuarantineReport>("quarantine_pre_existing_files", {
+      relPaths: relPaths ?? null,
+    });
   },
 
   getDirectoryStatus(): Promise<DirectoryStatus> {
@@ -93,6 +113,10 @@ export const tauriApi = {
 
   fetchSquadPack(): Promise<SquadPackSyncSnapshot> {
     return invoke<SquadPackSyncSnapshot>("fetch_squad_pack");
+  },
+
+  seedDevSandbox(): Promise<SquadPackSyncSnapshot> {
+    return invoke<SquadPackSyncSnapshot>("seed_dev_sandbox");
   },
 
   computeSyncDiff(manifest: SquadPackManifest): Promise<SquadPackSyncSnapshot> {

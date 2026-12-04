@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
@@ -6,9 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::ledger::normalize_rel_path;
+use crate::ledger::{normalize_rel_path, DeploymentLedger};
 use crate::manifest::{
-    validate_safe_rel_path, ManifestError, ModEntry, ModSource, SquadPackManifest,
+    validate_safe_rel_path, ExpectedFile, ManifestError, ModEntry, ModSource, SquadPackManifest,
 };
 use crate::nexus::{
     nexus_file_page_url, NexusClient, NexusError, NexusModFile, NexusRateLimits,
@@ -105,6 +106,8 @@ pub struct ExportSquadPackReport {
     pub tested_steam_build_id: String,
     pub exported_configs: Vec<ExportedConfigFile>,
     pub missing_local_configs: Vec<String>,
+    #[serde(default)]
+    pub fingerprinted_mods: usize,
 }
 
 /// Selects the latest `MAIN` category file from a Nexus mod's file list.
@@ -349,7 +352,7 @@ fn build_update_report(
     }
 }
 
-fn validate_config_rel_path(field: &str, path: &str) -> Result<(), CuratorError> {
+fn validate_manifest_rel_path(field: &str, path: &str) -> Result<(), CuratorError> {
     validate_safe_rel_path(field, path, false).map_err(|err| match err {
         ManifestError::UnsafePath { field, path } => CuratorError::UnsafePath { field, path },
         other => CuratorError::ManifestValidation(other),
@@ -363,6 +366,19 @@ fn validate_config_rel_path(field: &str, path: &str) -> Result<(), CuratorError>
 pub fn export_squad_pack(
     manifest: &SquadPackManifest,
     install: &GameInstall,
+    request: &ExportSquadPackRequest,
+) -> Result<ExportSquadPackReport, CuratorError> {
+    export_squad_pack_with_ledger(manifest, install, None, request)
+}
+
+/// Same as [`export_squad_pack`], but when a `DeploymentLedger` is provided, also
+/// populates each **Mod Entry**'s `expected_files` (relative path + lowercase SHA-256)
+/// from the curator's deployed payload files so squad members can cryptographically
+/// verify and adopt already-installed mods.
+pub fn export_squad_pack_with_ledger(
+    manifest: &SquadPackManifest,
+    install: &GameInstall,
+    ledger: Option<&DeploymentLedger>,
     request: &ExportSquadPackRequest,
 ) -> Result<ExportSquadPackReport, CuratorError> {
     let export_dir_trimmed = request.export_dir.trim();
@@ -395,12 +411,15 @@ pub fn export_squad_pack(
     let mut planned_copies = Vec::new();
     let mut exported_configs = Vec::new();
     let mut missing_local_configs = Vec::new();
+    let mut fingerprinted_mods = 0usize;
 
     for (mod_idx, mod_entry) in updated_manifest.mods.iter_mut().enumerate() {
+        let mut config_target_set = HashSet::with_capacity(mod_entry.configs.len());
+
         for (cfg_idx, cfg) in mod_entry.configs.iter_mut().enumerate() {
             let repo_field = format!("mods[{mod_idx}].configs[{cfg_idx}].repo_path");
-            validate_config_rel_path(&repo_field, &cfg.repo_path)?;
-            validate_config_rel_path(
+            validate_manifest_rel_path(&repo_field, &cfg.repo_path)?;
+            validate_manifest_rel_path(
                 &format!("mods[{mod_idx}].configs[{cfg_idx}].target_rel_path"),
                 &cfg.target_rel_path,
             )?;
@@ -414,6 +433,7 @@ pub fn export_squad_pack(
             }
 
             let norm_target = normalize_rel_path(&cfg.target_rel_path);
+            config_target_set.insert(norm_target.to_ascii_lowercase());
             let local_path = install.project_dir.join(&norm_target);
 
             if !local_path.is_file() {
@@ -437,6 +457,44 @@ pub fn export_squad_pack(
                 target_rel_path: norm_target,
                 sha256: computed_sha,
             });
+        }
+
+        if let Some(ledger) = ledger {
+            let ledger_matches_version = ledger
+                .mods
+                .get(&mod_entry.id)
+                .is_some_and(|installed| installed.version == mod_entry.version);
+            if ledger_matches_version {
+                let mut expected = Vec::new();
+                for (rel_path, deployed) in &ledger.files {
+                    if deployed.mod_id != mod_entry.id {
+                        continue;
+                    }
+                    let norm_rel = normalize_rel_path(rel_path);
+                    if config_target_set.contains(&norm_rel.to_ascii_lowercase()) {
+                        continue;
+                    }
+                    validate_manifest_rel_path(
+                        &format!("mods[{mod_idx}].expected_files.rel_path"),
+                        &norm_rel,
+                    )?;
+                    let local_path = install.project_dir.join(&norm_rel);
+                    let sha256 = if local_path.is_file() {
+                        sha256_file(&local_path)?.to_ascii_lowercase()
+                    } else {
+                        deployed.sha256.to_ascii_lowercase()
+                    };
+                    expected.push(ExpectedFile {
+                        rel_path: norm_rel,
+                        sha256,
+                    });
+                }
+                if !expected.is_empty() {
+                    expected.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+                    mod_entry.expected_files = expected;
+                    fingerprinted_mods += 1;
+                }
+            }
         }
     }
 
@@ -465,6 +523,7 @@ pub fn export_squad_pack(
         tested_steam_build_id: updated_manifest.tested_steam_build_id,
         exported_configs,
         missing_local_configs,
+        fingerprinted_mods,
     })
 }
 

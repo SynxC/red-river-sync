@@ -47,6 +47,11 @@ export interface SyncedConfig {
   sha256: string;
 }
 
+export interface ExpectedFile {
+  rel_path: string;
+  sha256: string;
+}
+
 export interface ModEntry {
   id: string;
   name: string;
@@ -59,6 +64,7 @@ export interface ModEntry {
   sha256: string;
   install_rules: InstallRule[];
   configs: SyncedConfig[];
+  expected_files?: ExpectedFile[];
 }
 
 export interface SquadPackManifest {

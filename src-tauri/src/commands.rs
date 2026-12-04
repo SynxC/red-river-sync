@@ -8,9 +8,13 @@ use reqwest::header::USER_AGENT;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State, Url};
 
+use crate::adopt::{
+    adopt_existing_mods as run_adopt_existing_mods, scan_existing_mods as run_scan_existing_mods,
+    AdoptModsReport, ExistingModsScanReport,
+};
 use crate::curator::{
-    check_squad_pack_updates, export_squad_pack as run_export_squad_pack, CuratorUpdateReport,
-    ExportSquadPackReport, ExportSquadPackRequest,
+    check_squad_pack_updates, export_squad_pack_with_ledger as run_export_squad_pack_with_ledger,
+    CuratorUpdateReport, ExportSquadPackReport, ExportSquadPackRequest,
 };
 use crate::deploy::{deploy_synced_config, ConfigDeployOutcome};
 use crate::diff::{diff_against_game_install, SyncReport};
@@ -33,13 +37,17 @@ use crate::nxm::NxmLink;
 use crate::nxm_registry::{
     platform_nxm_registrar, InMemoryNxmRegistryStore, NxmProtocolStatus, NxmRegistrationState,
 };
+use crate::platform::macos::{
+    dev_sandbox_pack_dir, seed_dev_sandbox as run_seed_dev_sandbox, DEV_SANDBOX_PACK_URL,
+};
 use crate::platform::{
     current_platform, open_directory as platform_open_directory,
     open_external_url as platform_open_url, GameInstall,
 };
 use crate::quarantine::{
-    detect_unmanaged_files, list_quarantined_files, quarantine_unmanaged_files,
-    restore_quarantined_files as run_restore_quarantined_files, QuarantineReport,
+    detect_unmanaged_files, list_quarantined_files, quarantine_selected_unmanaged_files,
+    quarantine_unmanaged_files, restore_quarantined_files as run_restore_quarantined_files,
+    QuarantineReport,
 };
 use crate::settings::AppSettings;
 use crate::staging::sha256_file;
@@ -224,13 +232,57 @@ pub fn scan_unmanaged_files(app: AppHandle) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-pub fn quarantine_pre_existing_files(app: AppHandle) -> Result<QuarantineReport, String> {
+pub async fn scan_existing_mods(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+) -> Result<ExistingModsScanReport, String> {
+    let ctx = load_command_context(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let ledger =
+            DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+        run_scan_existing_mods(&manifest, &ctx.install, &ledger).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("existing mod scan task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn adopt_existing_mods(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+    mod_ids: Vec<String>,
+) -> Result<AdoptModsReport, String> {
+    let ctx = load_command_context(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let mut ledger =
+            DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+        let report =
+            run_adopt_existing_mods(&manifest, &mod_ids, &ctx.install, &ctx.layout, &mut ledger)
+                .map_err(|err| err.to_string())?;
+        ledger
+            .save_atomic(&ctx.layout.ledger_path())
+            .map_err(|err| err.to_string())?;
+        Ok(report)
+    })
+    .await
+    .map_err(|err| format!("adopt existing mods task failed: {err}"))?
+}
+
+#[tauri::command]
+pub fn quarantine_pre_existing_files(
+    app: AppHandle,
+    rel_paths: Option<Vec<String>>,
+) -> Result<QuarantineReport, String> {
     let ctx = load_command_context(&app)?;
     let ledger =
         DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+    let backup_dir = ctx.layout.pre_existing_backup_dir();
 
-    quarantine_unmanaged_files(&ctx.install, &ledger, &ctx.layout.pre_existing_backup_dir())
-        .map_err(|err| err.to_string())
+    match rel_paths {
+        Some(paths) => quarantine_selected_unmanaged_files(&ctx.install, &ledger, &paths, &backup_dir),
+        None => quarantine_unmanaged_files(&ctx.install, &ledger, &backup_dir),
+    }
+    .map_err(|err| err.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,13 +408,50 @@ pub async fn fetch_squad_pack(app: AppHandle) -> Result<SquadPackSyncSnapshot, S
         .filter(|u| !u.trim().is_empty())
         .ok_or_else(|| "Squad Pack GitHub URL is not configured in Settings.".to_string())?;
 
-    let fetcher = GitHubFetcher::new(&repo_url, ctx.settings.github_pat.clone())
-        .map_err(|err| err.to_string())?;
-    let manifest = fetcher.fetch_manifest().await.map_err(|err| err.to_string())?;
+    let manifest = if repo_url.trim() == DEV_SANDBOX_PACK_URL {
+        if cfg!(windows) {
+            return Err("Dev sandbox Squad Pack is only available in the macOS mock sandbox.".into());
+        }
+        let manifest_path = dev_sandbox_pack_dir().join("manifest.json");
+        if manifest_path.is_file() {
+            let raw = fs::read_to_string(&manifest_path)
+                .map_err(|err| format!("failed to read dev sandbox manifest: {err}"))?;
+            SquadPackManifest::parse_and_validate(&raw).map_err(|err| err.to_string())?
+        } else {
+            run_seed_dev_sandbox(&ctx.install, &ctx.layout)?
+        }
+    } else {
+        let fetcher = GitHubFetcher::new(&repo_url, ctx.settings.github_pat.clone())
+            .map_err(|err| err.to_string())?;
+        fetcher.fetch_manifest().await.map_err(|err| err.to_string())?
+    };
 
     let ledger =
         DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
     build_sync_snapshot(manifest, &ledger, &ctx.install)
+}
+
+#[tauri::command]
+pub async fn seed_dev_sandbox(app: AppHandle) -> Result<SquadPackSyncSnapshot, String> {
+    if cfg!(windows) {
+        return Err("Dev sandbox seeding is only available in the macOS mock sandbox.".into());
+    }
+    let ctx = load_command_context(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let manifest = run_seed_dev_sandbox(&ctx.install, &ctx.layout)?;
+        let mut settings = ctx.settings;
+        settings.squad_pack_url = Some(DEV_SANDBOX_PACK_URL.to_string());
+        settings.curator_mode = true;
+        settings
+            .save_atomic(&ctx.layout.settings_path())
+            .map_err(|err| err.to_string())?;
+
+        let ledger =
+            DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+        build_sync_snapshot(manifest, &ledger, &ctx.install)
+    })
+    .await
+    .map_err(|err| format!("dev sandbox seed task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -395,8 +484,16 @@ pub async fn sync_configs(
         return Err("Cannot sync configs while Vanilla Mode is active.".to_string());
     }
 
-    let fetcher = GitHubFetcher::new(&repo_url, ctx.settings.github_pat.clone())
-        .map_err(|err| err.to_string())?;
+    let is_dev_sandbox_pack = !cfg!(windows) && repo_url.trim() == DEV_SANDBOX_PACK_URL;
+    let fetcher = if is_dev_sandbox_pack {
+        None
+    } else {
+        Some(
+            GitHubFetcher::new(&repo_url, ctx.settings.github_pat.clone())
+                .map_err(|err| err.to_string())?,
+        )
+    };
+    let sandbox_pack_dir = dev_sandbox_pack_dir();
     let staged_configs_dir = ctx.layout.staged_root().join("_configs");
 
     let mut synced_paths = Vec::new();
@@ -404,10 +501,18 @@ pub async fn sync_configs(
 
     for mod_entry in manifest.mods.iter().filter(|m| m.enabled) {
         for cfg in &mod_entry.configs {
-            let bytes = fetcher
-                .fetch_synced_config(cfg)
-                .await
-                .map_err(|err| err.to_string())?;
+            let bytes = if let Some(ref fetcher) = fetcher {
+                fetcher
+                    .fetch_synced_config(cfg)
+                    .await
+                    .map_err(|err| err.to_string())?
+            } else {
+                let norm_repo = normalize_rel_path(&cfg.repo_path);
+                let local_cfg = sandbox_pack_dir.join(&norm_repo);
+                fs::read(&local_cfg).map_err(|err| {
+                    format!("failed to read sandbox synced config '{norm_repo}': {err}")
+                })?
+            };
 
             let staged_cfg_path = staged_configs_dir
                 .join(&mod_entry.id)
@@ -796,7 +901,10 @@ pub async fn export_squad_pack(
 ) -> Result<ExportSquadPackReport, String> {
     let ctx = load_command_context(&app)?;
     tokio::task::spawn_blocking(move || {
-        run_export_squad_pack(&manifest, &ctx.install, &request).map_err(|err| err.to_string())
+        let ledger =
+            DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+        run_export_squad_pack_with_ledger(&manifest, &ctx.install, Some(&ledger), &request)
+            .map_err(|err| err.to_string())
     })
     .await
     .map_err(|err| format!("Squad Pack export task failed: {err}"))?
