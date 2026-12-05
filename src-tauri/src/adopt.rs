@@ -207,12 +207,17 @@ pub fn scan_existing_mods(
     }
 
     // Tier 2: Heuristic detection for mods without `expected_files`
-    if !heuristic_mods.is_empty() && !unmanaged.is_empty() {
+    let loose_paks = collect_loose_paks_dir_files(install, ledger)?;
+    if !heuristic_mods.is_empty() && (!unmanaged.is_empty() || !loose_paks.is_empty()) {
         let paks_mods_prefix = rel_dir_prefix(&install.mods_dir, &install.project_dir);
         let logic_mods_prefix = rel_dir_prefix(&install.logic_mods_dir, &install.project_dir);
         let ue4ss_mods_prefix = rel_dir_prefix(&install.ue4ss_dir.join("Mods"), &install.project_dir);
 
         let available_unmanaged: Vec<&String> = unmanaged
+            .iter()
+            .filter(|f| !claimed_lower.contains(&f.to_ascii_lowercase()))
+            .collect();
+        let available_loose_paks: Vec<&String> = loose_paks
             .iter()
             .filter(|f| !claimed_lower.contains(&f.to_ascii_lowercase()))
             .collect();
@@ -233,11 +238,13 @@ pub fn scan_existing_mods(
 
         // Group unmanaged PAK/UCAS/UTOC files by target directory + stem
         let mut pak_groups: BTreeMap<PakGroupKey, Vec<String>> = BTreeMap::new();
-        for file in &available_unmanaged {
+        for file in available_unmanaged.iter().chain(available_loose_paks.iter()) {
             let target = if strip_prefix_ignore_ascii_case(file, &paks_mods_prefix).is_some() {
                 Some(InstallTargetKey::PaksMods)
             } else if strip_prefix_ignore_ascii_case(file, &logic_mods_prefix).is_some() {
                 Some(InstallTargetKey::LogicMods)
+            } else if available_loose_paks.contains(file) {
+                Some(InstallTargetKey::PaksMods)
             } else {
                 None
             };
@@ -788,16 +795,66 @@ fn mod_search_tokens(mod_entry: &ModEntry, extra_names: &[String]) -> ModTokens 
     }
 }
 
+/// Collects top-level non-vanilla `.pak`/`.ucas`/`.utoc` files sitting directly inside
+/// `install.paks_dir` (`Content/Paks/`). Many manual/Vortex installs place mod paks here
+/// instead of `Content/Paks/~mods/`. Vanilla game paks and merger outputs are excluded,
+/// and these files are never added to `remaining_unmanaged_files` for quarantine.
+fn collect_loose_paks_dir_files(
+    install: &GameInstall,
+    ledger: &DeploymentLedger,
+) -> Result<Vec<String>, AdoptError> {
+    if !install.paks_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&install.paks_dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(rel) = path.strip_prefix(&install.project_dir) else {
+            continue;
+        };
+        let norm_rel = normalize_rel_path(rel);
+        if !is_pak_asset_rel(&norm_rel) || ledger.contains_rel_path(&norm_rel) {
+            continue;
+        }
+        let stem_lower = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if is_vanilla_or_merged_pak_stem(&stem_lower) {
+            continue;
+        }
+        out.push(norm_rel);
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn is_vanilla_or_merged_pak_stem(stem_lower: &str) -> bool {
+    stem_lower == "global"
+        || stem_lower.starts_with("pakchunk0")
+        || stem_lower.starts_with("pakchunk999-irrmm")
+        || stem_lower.ends_with("-windows")
+        || stem_lower.ends_with("-windowsnoeditor")
+}
+
 fn score_name_match(candidate_name: &str, tokens: &ModTokens) -> u32 {
     let stripped = strip_pak_affixes(candidate_name);
     let compact_candidate = compact_alnum(&stripped);
     if compact_candidate.is_empty() {
         return 0;
     }
+    let singular_candidate = singularize_word(&compact_candidate);
 
-    // 1. Exact compact match (highest confidence)
+    // 1. Exact compact match (highest confidence, tolerating trailing plural 's')
     for phrase in &tokens.compact_phrases {
-        if compact_candidate == *phrase {
+        if compact_candidate == *phrase
+            || singular_candidate == singularize_word(phrase)
+        {
             return 100 + phrase.len() as u32;
         }
     }
@@ -805,7 +862,10 @@ fn score_name_match(candidate_name: &str, tokens: &ModTokens) -> u32 {
     // 2. Substring match of full normalized mod name / id / UE4SS folder
     let mut best_sub = 0u32;
     for phrase in &tokens.compact_phrases {
-        if compact_candidate.contains(phrase.as_str()) {
+        let singular_phrase = singularize_word(phrase);
+        if compact_candidate.contains(phrase.as_str())
+            || (singular_phrase.len() >= 4 && compact_candidate.contains(singular_phrase))
+        {
             best_sub = best_sub.max(70 + phrase.len() as u32);
         }
     }
@@ -814,18 +874,27 @@ fn score_name_match(candidate_name: &str, tokens: &ModTokens) -> u32 {
     }
 
     // 3. All significant words from mod name appear in the candidate stem
-    // (e.g. "Hunger and Thirst" -> ["hunger", "thirst"] matches "HungerThirst_P")
+    // (e.g. "Hunger and Thirst" -> ["hunger", "thirst"] matches "HungerThirst_P",
+    //  "Secure Containers" -> ["secure", "container"] matches "pakchunk958-SecureContainer_P")
     if tokens.significant_words.len() >= 2
-        && tokens
-            .significant_words
-            .iter()
-            .all(|w| compact_candidate.contains(w.as_str()))
+        && tokens.significant_words.iter().all(|w| {
+            let sw = singularize_word(w);
+            compact_candidate.contains(w.as_str()) || compact_candidate.contains(sw)
+        })
     {
         let total_len: usize = tokens.significant_words.iter().map(String::len).sum();
         return 50 + total_len as u32;
     }
 
     0
+}
+
+fn singularize_word(word: &str) -> &str {
+    if word.len() >= 4 && word.ends_with('s') && !word.ends_with("ss") {
+        &word[..word.len() - 1]
+    } else {
+        word
+    }
 }
 
 fn strip_pak_affixes(raw: &str) -> String {

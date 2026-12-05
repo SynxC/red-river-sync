@@ -445,3 +445,94 @@ fn review_regressions_quarantine_selective_mods_txt_configs_validation_and_versi
     .unwrap();
     assert_eq!(export_report.fingerprinted_mods, 0);
 }
+
+#[test]
+fn heuristic_detects_singular_and_loose_content_paks_while_ignoring_vanilla_paks() {
+    let tmp = tempdir().unwrap();
+    let install = create_mock_game_dir(&tmp.path().join("game")).unwrap();
+    let layout = AppDataLayout::new(tmp.path().join("appdata"));
+
+    // Real-world manual installs placed directly in Content/Paks/
+    fs::write(
+        install.paks_dir.join("pakchunk958-SecureContainer_P.pak"),
+        b"secure-container-bytes",
+    )
+    .unwrap();
+    fs::write(
+        install.paks_dir.join("pakchunk64-DrugsPlus.pak"),
+        b"drugs-plus-bytes",
+    )
+    .unwrap();
+
+    // Vanilla game paks & merger output in Content/Paks/ (must NEVER be matched or unmanaged)
+    fs::write(install.paks_dir.join("pakchunk0-Windows.pak"), b"vanilla").unwrap();
+    fs::write(install.paks_dir.join("Test_C-Windows.pak"), b"vanilla2").unwrap();
+    fs::write(install.paks_dir.join("global.ucas"), b"global").unwrap();
+    fs::write(install.paks_dir.join("pakchunk999-irrmm_P.pak"), b"merged").unwrap();
+
+    let manifest = build_manifest(vec![
+        mod_entry(
+            "secure-containers",
+            "Secure Containers",
+            "1.1.10",
+            '1',
+            vec![InstallRule {
+                from: ".".into(),
+                to: InstallTarget::PaksMods,
+                enable_in_mods_txt: None,
+            }],
+            vec![],
+        ),
+        mod_entry(
+            "drugs-plus",
+            "Drugs Plus",
+            "3",
+            '2',
+            vec![InstallRule {
+                from: ".".into(),
+                to: InstallTarget::PaksMods,
+                enable_in_mods_txt: None,
+            }],
+            vec![],
+        ),
+    ]);
+
+    let mut ledger = DeploymentLedger::default();
+    let scan = scan_existing_mods(&manifest, &install, &ledger).unwrap();
+
+    assert_eq!(scan.detected_mods.len(), 2);
+    assert_eq!(scan.detected_mods[0].mod_id, "secure-containers");
+    assert_eq!(
+        scan.detected_mods[0].matched_files,
+        vec!["Content/Paks/pakchunk958-SecureContainer_P.pak"]
+    );
+    assert_eq!(scan.detected_mods[1].mod_id, "drugs-plus");
+    assert_eq!(
+        scan.detected_mods[1].matched_files,
+        vec!["Content/Paks/pakchunk64-DrugsPlus.pak"]
+    );
+    // Vanilla paks in Content/Paks/ must never show up in remaining_unmanaged_files
+    assert!(scan.remaining_unmanaged_files.is_empty());
+
+    // Adopting both tracks them and supports Vanilla Mode round-trip
+    let adopted = adopt_existing_mods(
+        &manifest,
+        &["secure-containers".into(), "drugs-plus".into()],
+        &install,
+        &layout,
+        &mut ledger,
+    )
+    .unwrap();
+    assert_eq!(adopted.total_files_adopted, 2);
+
+    enable_vanilla_mode(&install, &layout, &mut ledger).unwrap();
+    assert!(!install.paks_dir.join("pakchunk64-DrugsPlus.pak").exists());
+    // Vanilla game pak must remain untouched!
+    assert!(install.paks_dir.join("pakchunk0-Windows.pak").is_file());
+
+    disable_vanilla_mode(&install, &layout, &mut ledger).unwrap();
+    assert_eq!(
+        fs::read(install.paks_dir.join("pakchunk64-DrugsPlus.pak")).unwrap(),
+        b"drugs-plus-bytes"
+    );
+}
