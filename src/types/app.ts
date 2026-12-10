@@ -16,6 +16,7 @@ export interface AppSettings {
   squad_pack_url?: string | null;
   github_pat?: string | null;
   irr_mod_merger_path?: string | null;
+  downloads_dir_override?: string | null;
   curator_mode: boolean;
   nxm_registration: NxmRegistrationState;
 }

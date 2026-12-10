@@ -1,6 +1,38 @@
 import type { ConfigPolicy } from "./manifest";
+import type { IntakeResult } from "./nexus";
 
 export const MOD_UPDATE_PROGRESS_EVENT = "mod-update-progress" as const;
+export const DOWNLOADS_WATCHER_EVENT = "downloads-watcher-event" as const;
+
+export interface DownloadsWatcherStatus {
+  active: boolean;
+  watched_dir?: string | null;
+  error?: string | null;
+}
+
+export type DownloadsWatcherEvent =
+  | {
+      kind: "matched_found";
+      mod_id: string;
+      archive_path: string;
+    }
+  | {
+      kind: "matched_ingested";
+      mod_id: string;
+      archive_path: string;
+      result: IntakeResult;
+    }
+  | {
+      kind: "matched_failed";
+      mod_id: string;
+      archive_path: string;
+      error: string;
+    }
+  | {
+      kind: "watch_dir_unavailable";
+      path: string;
+      reason: string;
+    };
 
 export type ModUpdateStage =
   | "downloading"

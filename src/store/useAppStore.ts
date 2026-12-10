@@ -1,6 +1,17 @@
 import { create } from "zustand";
 
+import { getModDownloadUrl } from "../lib/modHelpers";
 import { isTauriRuntime, tauriApi } from "../lib/tauri";
+import {
+  buildUpdateQueue,
+  cancelUpdateQueueState,
+  completeQueueItem,
+  failQueueItem,
+  markQueueItemIngesting,
+  skipActiveQueueItem,
+  type UpdateQueueState,
+  type UpdateQueueTransition,
+} from "../lib/updateQueue";
 import {
   SETTINGS_SCHEMA_VERSION,
   type AppSettings,
@@ -10,6 +21,7 @@ import {
   type DetectedExistingMod,
   type DirectoryStatus,
   type DotnetRuntimeStatus,
+  type DownloadsWatcherEvent,
   type ExportSquadPackReport,
   type ExportSquadPackRequest,
   type GameInstall,
@@ -40,6 +52,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   squad_pack_url: null,
   github_pat: null,
   irr_mod_merger_path: null,
+  downloads_dir_override: null,
   curator_mode: false,
   nxm_registration: {
     enabled: false,
@@ -101,6 +114,8 @@ interface AppState {
   expectedMergeFingerprint: string | null;
   modsTxt: ModsTxtSnapshot | null;
   modUpdateProgress: Record<string, ModUpdateProgress>;
+  updateQueue: UpdateQueueState | null;
+  defaultDownloadsDir: string | null;
 
   unmanagedFiles: string[];
   detectedExistingMods: DetectedExistingMod[];
@@ -158,6 +173,11 @@ interface AppState {
   handleNxmLink: (link: NxmLink) => Promise<void>;
   handleModUpdateProgress: (progress: ModUpdateProgress) => void;
   clearModUpdateProgress: (modId: string) => void;
+  startUpdateQueue: (onlyModId?: string) => Promise<void>;
+  skipUpdateQueueItem: () => Promise<void>;
+  reopenActiveQueuePage: () => Promise<void>;
+  cancelUpdateQueue: () => Promise<void>;
+  handleDownloadsWatcherEvent: (event: DownloadsWatcherEvent) => Promise<void>;
 
   saveSettings: (next: AppSettings) => Promise<boolean>;
   redetectGameInstall: (
@@ -184,7 +204,56 @@ interface AppState {
   downloadAndInstallUpdate: () => Promise<void>;
 }
 
-export const useAppStore = create<AppState>((set, get) => ({
+export const useAppStore = create<AppState>((set, get) => {
+  const openModDownloadPage = async (
+    modId: string,
+    manifest: SquadPackManifest | null,
+  ) => {
+    if (!manifest) return;
+    const mod = manifest.mods.find((m) => m.id === modId);
+    if (mod) {
+      await get().openExternal(getModDownloadUrl(mod));
+    }
+  };
+
+  const runQueueTransitionEffects = async (
+    transition: UpdateQueueTransition,
+    manifest: SquadPackManifest | null,
+    untrackModId?: string,
+  ) => {
+    if (transition.finished) {
+      if (isTauriRuntime()) {
+        await tauriApi.stopDownloadsWatcher().catch(() => {});
+      }
+      return;
+    }
+    if (untrackModId && isTauriRuntime()) {
+      await tauriApi.untrackDownloadsWatcherMod(untrackModId).catch(() => {});
+    }
+    const latestQueue = get().updateQueue;
+    if (!latestQueue || !transition.nextModToOpen) return;
+    const activeEntry =
+      latestQueue.active_index !== null
+        ? latestQueue.items[latestQueue.active_index]
+        : null;
+    if (
+      activeEntry?.mod_id === transition.nextModToOpen &&
+      activeEntry.status === "awaiting_download"
+    ) {
+      await openModDownloadPage(transition.nextModToOpen, manifest);
+    }
+  };
+
+  const applyQueueTransition = async (
+    transition: UpdateQueueTransition,
+    manifest: SquadPackManifest | null,
+    untrackModId?: string,
+  ) => {
+    set({ updateQueue: transition.queue });
+    await runQueueTransitionEffects(transition, manifest, untrackModId);
+  };
+
+  return {
   activeTab: "sync",
   initializing: true,
   busyAction: null,
@@ -201,6 +270,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   expectedMergeFingerprint: null,
   modsTxt: null,
   modUpdateProgress: {},
+  updateQueue: null,
+  defaultDownloadsDir: null,
 
   unmanagedFiles: [],
   detectedExistingMods: [],
@@ -283,6 +354,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         nxmStatus,
         vanillaMode,
         appVersion,
+        defaultDownloadsDir,
       ] = await Promise.all([
         tauriApi.getPlatformInfo(),
         tauriApi.loadSettings(),
@@ -290,6 +362,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         tauriApi.getNxmHandlerStatus().catch(() => null),
         tauriApi.getVanillaMode().catch(() => false),
         tauriApi.getAppVersion().catch(() => null),
+        tauriApi.getDefaultDownloadsDir().catch(() => null),
       ]);
 
       set({
@@ -299,6 +372,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         nxmStatus,
         vanillaMode,
         appVersion,
+        defaultDownloadsDir,
       });
 
       try {
@@ -495,6 +569,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     const target = !get().vanillaMode;
+    if (target && get().updateQueue) {
+      await get().cancelUpdateQueue();
+    }
     set({
       busyAction: target
         ? "Enabling Vanilla Mode..."
@@ -673,6 +750,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       lastError: null,
     });
     let succeeded = 0;
+    let lastTransition: UpdateQueueTransition | null = null;
+    const untrackedModIds: string[] = [];
     try {
       for (const archivePath of archives) {
         try {
@@ -685,12 +764,27 @@ export const useAppStore = create<AppState>((set, get) => ({
             "success",
             `Staged & deployed ${result.mod_name} v${result.version}`,
           );
+          const currentQueue = get().updateQueue;
+          if (currentQueue) {
+            const transition = completeQueueItem(currentQueue, result.mod_id);
+            set({ updateQueue: transition.queue });
+            untrackedModIds.push(result.mod_id);
+            lastTransition = transition;
+          }
         } catch (err) {
           get().pushToast("error", errorMessage(err));
         }
       }
       if (succeeded > 0) {
         await get().recomputeDiff();
+      }
+      if (isTauriRuntime()) {
+        for (const modId of untrackedModIds) {
+          await tauriApi.untrackDownloadsWatcherMod(modId).catch(() => {});
+        }
+      }
+      if (lastTransition) {
+        await runQueueTransitionEffects(lastTransition, manifest);
       }
     } finally {
       set({ busyAction: null });
@@ -706,6 +800,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       return;
     }
+    const matchedMod = manifest.mods.find(
+      (entry) =>
+        entry.source.type === "nexus" &&
+        entry.source.game_domain.toLowerCase() === link.game_domain.toLowerCase() &&
+        entry.source.mod_id === link.mod_id &&
+        entry.source.file_id === link.file_id,
+    );
+    if (matchedMod && get().updateQueue) {
+      set((state) => ({
+        updateQueue: state.updateQueue
+          ? markQueueItemIngesting(state.updateQueue, matchedMod.id)
+          : null,
+      }));
+    }
     set({
       busyAction: `Downloading mod #${link.mod_id} via nxm://...`,
       lastError: null,
@@ -717,10 +825,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         "success",
         `Synced ${result.mod_name} v${result.version} via nxm://`,
       );
+      const currentQueue = get().updateQueue;
+      if (currentQueue) {
+        const transition = completeQueueItem(currentQueue, result.mod_id);
+        await applyQueueTransition(transition, manifest, result.mod_id);
+      }
     } catch (err) {
       const msg = errorMessage(err);
       set({ lastError: msg });
       get().pushToast("error", msg);
+      const currentQueue = get().updateQueue;
+      if (currentQueue && matchedMod) {
+        const transition = failQueueItem(currentQueue, matchedMod.id, msg);
+        await applyQueueTransition(transition, manifest);
+      }
     } finally {
       set({ busyAction: null });
     }
@@ -733,6 +851,28 @@ export const useAppStore = create<AppState>((set, get) => ({
         [progress.mod_id]: progress,
       },
     }));
+
+    const currentQueue = get().updateQueue;
+    if (currentQueue) {
+      if (
+        progress.stage === "verifying" ||
+        progress.stage === "extracting" ||
+        progress.stage === "deploying"
+      ) {
+        set({
+          updateQueue: markQueueItemIngesting(currentQueue, progress.mod_id),
+        });
+      } else if (progress.stage === "failed") {
+        const transition = failQueueItem(
+          currentQueue,
+          progress.mod_id,
+          progress.message ?? "Mod ingestion failed.",
+        );
+        if (transition.queue !== currentQueue) {
+          void applyQueueTransition(transition, get().manifest);
+        }
+      }
+    }
 
     if (progress.stage === "done") {
       const modId = progress.mod_id;
@@ -752,6 +892,129 @@ export const useAppStore = create<AppState>((set, get) => ({
       delete next[modId];
       return { modUpdateProgress: next };
     });
+  },
+
+  startUpdateQueue: async (onlyModId) => {
+    const { manifest, syncReport, vanillaMode } = get();
+    if (!manifest || !syncReport) return;
+    if (vanillaMode) {
+      get().pushToast(
+        "warning",
+        "Disable Vanilla Mode before starting an Update Queue.",
+      );
+      return;
+    }
+
+    const built = buildUpdateQueue(manifest, syncReport, onlyModId);
+    if (!built) {
+      get().pushToast(
+        "info",
+        "No enabled Nexus Mod Entries need an update.",
+      );
+      return;
+    }
+
+    let watchedDir: string | null =
+      get().settings.downloads_dir_override ?? get().defaultDownloadsDir;
+    let watcherActive = false;
+    let watcherError: string | null = null;
+
+    if (isTauriRuntime()) {
+      try {
+        const status = await tauriApi.startDownloadsWatcher(
+          manifest,
+          built.items.map((item) => item.mod_id),
+        );
+        watchedDir = status.watched_dir ?? watchedDir;
+        watcherActive = status.active;
+        watcherError = status.error ?? null;
+      } catch (err) {
+        watcherActive = false;
+        watcherError = errorMessage(err);
+      }
+    }
+
+    const queue: UpdateQueueState = {
+      ...built,
+      watched_dir: watchedDir,
+      watcher_active: watcherActive,
+      watcher_error: watcherError,
+    };
+    set({ updateQueue: queue });
+
+    const firstModId = queue.items[0]?.mod_id;
+    if (firstModId) {
+      await openModDownloadPage(firstModId, manifest);
+    }
+  },
+
+  skipUpdateQueueItem: async () => {
+    const { updateQueue, manifest } = get();
+    if (!updateQueue) return;
+
+    const skippedModId =
+      updateQueue.active_index !== null
+        ? updateQueue.items[updateQueue.active_index]?.mod_id
+        : undefined;
+    const transition = skipActiveQueueItem(updateQueue);
+    await applyQueueTransition(transition, manifest, skippedModId);
+  },
+
+  reopenActiveQueuePage: async () => {
+    const { updateQueue, manifest } = get();
+    if (!updateQueue || updateQueue.active_index === null) return;
+    const activeEntry = updateQueue.items[updateQueue.active_index];
+    if (activeEntry) {
+      await openModDownloadPage(activeEntry.mod_id, manifest);
+    }
+  },
+
+  cancelUpdateQueue: async () => {
+    const cancelled = cancelUpdateQueueState(get().updateQueue);
+    set({ updateQueue: cancelled.queue });
+    if (cancelled.shouldStopWatcher && isTauriRuntime()) {
+      await tauriApi.stopDownloadsWatcher().catch(() => {});
+    }
+  },
+
+  handleDownloadsWatcherEvent: async (event) => {
+    const { updateQueue, manifest } = get();
+    if (!updateQueue) return;
+
+    if (event.kind === "matched_found") {
+      set({ updateQueue: markQueueItemIngesting(updateQueue, event.mod_id) });
+      return;
+    }
+
+    if (event.kind === "watch_dir_unavailable") {
+      set({
+        updateQueue: {
+          ...updateQueue,
+          watched_dir: event.path,
+          watcher_active: false,
+          watcher_error: event.reason,
+        },
+      });
+      return;
+    }
+
+    if (event.kind === "matched_ingested") {
+      const transition = completeQueueItem(updateQueue, event.mod_id);
+      set({ updateQueue: transition.queue });
+      get().pushToast(
+        "success",
+        `Staged & deployed ${event.result.mod_name} v${event.result.version} from Downloads`,
+      );
+      await get().recomputeDiff();
+      await runQueueTransitionEffects(transition, manifest);
+      return;
+    }
+
+    if (event.kind === "matched_failed") {
+      const transition = failQueueItem(updateQueue, event.mod_id, event.error);
+      get().pushToast("error", `Failed to ingest ${event.mod_id}: ${event.error}`);
+      await applyQueueTransition(transition, manifest);
+    }
   },
 
   saveSettings: async (next) => {
@@ -1150,4 +1413,5 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ installingAppUpdate: false });
     }
   },
-}));
+  };
+});

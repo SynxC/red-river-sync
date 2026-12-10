@@ -30,6 +30,8 @@ pub struct AppSettings {
     pub github_pat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub irr_mod_merger_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads_dir_override: Option<String>,
     #[serde(default)]
     pub curator_mode: bool,
     #[serde(default)]
@@ -45,6 +47,7 @@ impl Default for AppSettings {
             squad_pack_url: None,
             github_pat: None,
             irr_mod_merger_path: None,
+            downloads_dir_override: None,
             curator_mode: false,
             nxm_registration: NxmRegistrationState::default(),
         }
@@ -74,6 +77,7 @@ impl AppSettings {
         self.squad_pack_url = clean_optional_string(self.squad_pack_url);
         self.github_pat = clean_optional_string(self.github_pat);
         self.irr_mod_merger_path = clean_optional_string(self.irr_mod_merger_path);
+        self.downloads_dir_override = clean_optional_string(self.downloads_dir_override);
         if self.schema_version == 0 {
             self.schema_version = SETTINGS_SCHEMA_VERSION;
         }

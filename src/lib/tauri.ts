@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 import {
+  DOWNLOADS_WATCHER_EVENT,
   MOD_UPDATE_PROGRESS_EVENT,
   NXM_LINK_RECEIVED_EVENT,
   type AdoptModsReport,
@@ -12,6 +13,8 @@ import {
   type CuratorUpdateReport,
   type DirectoryStatus,
   type DotnetRuntimeStatus,
+  type DownloadsWatcherEvent,
+  type DownloadsWatcherStatus,
   type ExistingModsScanReport,
   type ExportSquadPackReport,
   type ExportSquadPackRequest,
@@ -129,6 +132,28 @@ export const tauriApi = {
     return invoke<ConfigSyncReport>("sync_configs", { manifest });
   },
 
+  getDefaultDownloadsDir(): Promise<string | null> {
+    return invoke<string | null>("get_default_downloads_dir");
+  },
+
+  startDownloadsWatcher(
+    manifest: SquadPackManifest,
+    queuedModIds: string[],
+  ): Promise<DownloadsWatcherStatus> {
+    return invoke<DownloadsWatcherStatus>("start_downloads_watcher", {
+      manifest,
+      queuedModIds,
+    });
+  },
+
+  untrackDownloadsWatcherMod(modId: string): Promise<void> {
+    return invoke<void>("untrack_downloads_watcher_mod", { modId });
+  },
+
+  stopDownloadsWatcher(): Promise<void> {
+    return invoke<void>("stop_downloads_watcher");
+  },
+
   ingestArchiveFile(
     archivePath: string,
     manifest: SquadPackManifest,
@@ -244,6 +269,14 @@ export const tauriApi = {
     handler: (progress: ModUpdateProgress) => void,
   ): Promise<UnlistenFn> {
     return listen<ModUpdateProgress>(MOD_UPDATE_PROGRESS_EVENT, (event) => {
+      handler(event.payload);
+    });
+  },
+
+  onDownloadsWatcherEvent(
+    handler: (event: DownloadsWatcherEvent) => void,
+  ): Promise<UnlistenFn> {
+    return listen<DownloadsWatcherEvent>(DOWNLOADS_WATCHER_EVENT, (event) => {
       handler(event.payload);
     });
   },

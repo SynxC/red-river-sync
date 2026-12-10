@@ -17,6 +17,7 @@ fn load_returns_defaults_when_settings_file_is_missing() {
     assert_eq!(settings.squad_pack_url, None);
     assert_eq!(settings.github_pat, None);
     assert_eq!(settings.irr_mod_merger_path, None);
+    assert_eq!(settings.downloads_dir_override, None);
     assert!(!settings.curator_mode);
     assert!(!settings.nxm_registration.enabled);
     assert_eq!(settings.nxm_registration.previous_handler, None);
@@ -35,6 +36,7 @@ fn save_atomic_round_trips_all_fields_and_leaves_no_temp_files() {
         squad_pack_url: Some("https://github.com/squad/irr-pack".to_string()),
         github_pat: Some("ghp_example_pat".to_string()),
         irr_mod_merger_path: Some("C:/Tools/irr-mod-merger.exe".to_string()),
+        downloads_dir_override: Some("D:/BrowserDownloads".to_string()),
         curator_mode: true,
         nxm_registration: NxmRegistrationState {
             enabled: true,
@@ -90,7 +92,22 @@ fn load_fills_missing_optional_fields_with_defaults() {
     assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
     assert!(loaded.curator_mode);
     assert_eq!(loaded.game_path_override, None);
+    assert_eq!(loaded.downloads_dir_override, None);
     assert!(!loaded.nxm_registration.enabled);
+}
+
+#[test]
+fn normalized_trims_and_clears_blank_downloads_dir_override() {
+    let mut settings = AppSettings::default();
+    settings.downloads_dir_override = Some("   ".to_string());
+    assert_eq!(settings.normalized().downloads_dir_override, None);
+
+    let mut settings2 = AppSettings::default();
+    settings2.downloads_dir_override = Some("  /tmp/my-downloads  ".to_string());
+    assert_eq!(
+        settings2.normalized().downloads_dir_override.as_deref(),
+        Some("/tmp/my-downloads")
+    );
 }
 
 #[test]

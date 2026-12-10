@@ -4,6 +4,7 @@ pub mod curator;
 pub mod deploy;
 pub mod diff;
 pub mod downloader;
+pub mod downloads_watcher;
 pub mod github;
 pub mod intake;
 pub mod launch;
@@ -87,6 +88,7 @@ pub fn run() {
     builder
         .manage(PendingNxmLinks::default())
         .manage(commands::DevNxmRegistryState::default())
+        .manage(commands::DownloadsWatcherState::default())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
@@ -152,6 +154,10 @@ pub fn run() {
             commands::seed_dev_sandbox,
             commands::compute_sync_diff,
             commands::sync_configs,
+            commands::get_default_downloads_dir,
+            commands::start_downloads_watcher,
+            commands::untrack_downloads_watcher_mod,
+            commands::stop_downloads_watcher,
             commands::ingest_archive_file,
             commands::ingest_nxm_link,
             commands::verify_nexus_api_key,

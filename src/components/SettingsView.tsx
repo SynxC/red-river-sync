@@ -24,6 +24,7 @@ const SAMPLE_NXM_URL =
 
 export function SettingsView() {
   const settings = useAppStore((s) => s.settings);
+  const defaultDownloadsDir = useAppStore((s) => s.defaultDownloadsDir);
   const platform = useAppStore((s) => s.platform);
   const gameInstall = useAppStore((s) => s.gameInstall);
   const directoryStatus = useAppStore((s) => s.directoryStatus);
@@ -66,6 +67,9 @@ export function SettingsView() {
   const [mergerPath, setMergerPath] = useState(
     settings.irr_mod_merger_path ?? "",
   );
+  const [downloadsDir, setDownloadsDir] = useState(
+    settings.downloads_dir_override ?? "",
+  );
   const [curatorMode, setCuratorMode] = useState(settings.curator_mode);
   const [simNxmInput, setSimNxmInput] = useState(SAMPLE_NXM_URL);
 
@@ -75,6 +79,7 @@ export function SettingsView() {
     setSquadPackUrl(settings.squad_pack_url ?? "");
     setGithubPat(settings.github_pat ?? "");
     setMergerPath(settings.irr_mod_merger_path ?? "");
+    setDownloadsDir(settings.downloads_dir_override ?? "");
     setCuratorMode(settings.curator_mode);
   }, [settings]);
 
@@ -87,6 +92,7 @@ export function SettingsView() {
     squad_pack_url: squadPackUrl.trim() || null,
     github_pat: githubPat.trim() || null,
     irr_mod_merger_path: mergerPath.trim() || null,
+    downloads_dir_override: downloadsDir.trim() || null,
     curator_mode: curatorMode,
     ...overrides,
   });
@@ -406,6 +412,50 @@ export function SettingsView() {
             )}
           </div>
         )}
+      </section>
+
+      {/* 3b. Downloads Folder Override (Update Queue) */}
+      <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-6 space-y-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2.5">
+            <FolderOpen className="w-4 h-4 text-sky-400" />
+            <h2 className="text-sm font-semibold text-white">
+              Downloads Folder (Update Queue)
+            </h2>
+          </div>
+          <p className="text-xs text-zinc-400 leading-relaxed max-w-xl">
+            While an Update Queue is active, Red River Sync watches this folder
+            for completed Nexus manual downloads (
+            <span className="font-mono-tech text-zinc-300">.zip</span>,{" "}
+            <span className="font-mono-tech text-zinc-300">.7z</span>,{" "}
+            <span className="font-mono-tech text-zinc-300">.rar</span>) and
+            matches them automatically by SHA-256.
+          </p>
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="downloads-dir-override"
+            className="block text-xs text-zinc-400"
+          >
+            Downloads Folder Override{" "}
+            <span className="text-zinc-500">
+              (leave blank to use OS Downloads folder)
+            </span>
+          </label>
+          <input
+            id="downloads-dir-override"
+            type="text"
+            value={downloadsDir}
+            onChange={(e) => setDownloadsDir(e.target.value)}
+            placeholder={
+              defaultDownloadsDir
+                ? `Default: ${defaultDownloadsDir}`
+                : "Default: OS Downloads folder"
+            }
+            className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] font-mono-tech text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/25"
+          />
+        </div>
       </section>
 
       {/* 4. Opt-in nxm:// Protocol Handler */}

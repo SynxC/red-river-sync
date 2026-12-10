@@ -324,27 +324,26 @@ pub async fn download_and_deploy_mod(
     let stage_sink = sink.clone();
 
     let deploy_result: Result<IntakeResult, IntakeError> = tokio::task::spawn_blocking(move || {
-        let mut ledger = DeploymentLedger::load(&layout.ledger_path())?;
-        let emit_stage_id = mod_entry.id.clone();
-        let result = stage_and_deploy_mod_with_progress(
-            &downloaded.path,
-            &downloaded.sha256,
-            &mod_entry,
-            &install,
-            &layout,
-            &mut ledger,
-            |stage| {
-                stage_sink.emit(ModUpdateProgress::new(
-                    &emit_stage_id,
-                    stage,
-                    bytes_written,
-                    total_bytes,
-                    None,
-                ));
-            },
-        )?;
-        ledger.save_atomic(&layout.ledger_path())?;
-        Ok(result)
+        crate::ledger::with_locked_ledger(&layout.ledger_path(), |ledger| {
+            let emit_stage_id = mod_entry.id.clone();
+            stage_and_deploy_mod_with_progress(
+                &downloaded.path,
+                &downloaded.sha256,
+                &mod_entry,
+                &install,
+                &layout,
+                ledger,
+                |stage| {
+                    stage_sink.emit(ModUpdateProgress::new(
+                        &emit_stage_id,
+                        stage,
+                        bytes_written,
+                        total_bytes,
+                        None,
+                    ));
+                },
+            )
+        })
     })
     .await
     .unwrap_or_else(|err| Err(IntakeError::TaskJoin(err.to_string())));

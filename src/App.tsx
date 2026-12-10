@@ -20,6 +20,9 @@ export default function App() {
   const initialize = useAppStore((s) => s.initialize);
   const handleNxmLink = useAppStore((s) => s.handleNxmLink);
   const handleModUpdateProgress = useAppStore((s) => s.handleModUpdateProgress);
+  const handleDownloadsWatcherEvent = useAppStore(
+    (s) => s.handleDownloadsWatcherEvent,
+  );
 
   useEffect(() => {
     void initialize();
@@ -48,6 +51,11 @@ export default function App() {
         handleModUpdateProgress(progress);
       }),
     );
+    register(
+      tauriApi.onDownloadsWatcherEvent((event) => {
+        void handleDownloadsWatcherEvent(event);
+      }),
+    );
 
     return () => {
       disposed = true;
@@ -55,7 +63,12 @@ export default function App() {
         unlisten();
       }
     };
-  }, [initialize, handleNxmLink, handleModUpdateProgress]);
+  }, [
+    initialize,
+    handleNxmLink,
+    handleModUpdateProgress,
+    handleDownloadsWatcherEvent,
+  ]);
 
   return (
     <div className="min-h-screen bg-[#0D0E12] text-zinc-100">

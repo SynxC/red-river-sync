@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -10,6 +11,27 @@ use thiserror::Error;
 pub const LEDGER_SCHEMA_VERSION: u32 = 1;
 
 static LEDGER_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static LEDGER_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+/// Process-wide lock serializing read-modify-write operations on `ledger.json`
+/// across concurrent background tasks (such as the Downloads watcher) and commands.
+pub fn ledger_io_lock() -> &'static Mutex<()> {
+    LEDGER_IO_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Runs `f` with an exclusive lock over `ledger.json`, loading the **Deployment Ledger**,
+/// applying mutations, and saving atomically on `Ok`.
+pub fn with_locked_ledger<T, E, F>(ledger_path: &Path, f: F) -> Result<T, E>
+where
+    E: From<LedgerError>,
+    F: FnOnce(&mut DeploymentLedger) -> Result<T, E>,
+{
+    let _guard = ledger_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut ledger = DeploymentLedger::load(ledger_path)?;
+    let output = f(&mut ledger)?;
+    ledger.save_atomic(ledger_path)?;
+    Ok(output)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeployedFile {

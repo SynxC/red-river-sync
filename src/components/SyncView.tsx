@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   ExternalLink,
   FileCode2,
   FolderOpen,
@@ -19,9 +20,11 @@ import {
 } from "lucide-react";
 
 import { getModDownloadUrl, getModTypeTags } from "../lib/modHelpers";
+import { getEligibleUpdateQueueMods, getQueueProgress } from "../lib/updateQueue";
 import { useAppStore } from "../store/useAppStore";
 import type { LaunchWarningKind } from "../types";
 import { ModUpdateProgressBar } from "./ModUpdateProgressBar";
+import { UpdateQueuePanel } from "./UpdateQueuePanel";
 
 const WARNING_KIND_LABEL: Record<LaunchWarningKind, string> = {
   missing_mods: "Missing Mods",
@@ -53,6 +56,8 @@ export function SyncView() {
   const launchingGame = useAppStore((s) => s.launchingGame);
   const modUpdateProgress = useAppStore((s) => s.modUpdateProgress);
   const clearModUpdateProgress = useAppStore((s) => s.clearModUpdateProgress);
+  const updateQueue = useAppStore((s) => s.updateQueue);
+  const startUpdateQueue = useAppStore((s) => s.startUpdateQueue);
 
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const refreshSquadPack = useAppStore((s) => s.refreshSquadPack);
@@ -90,6 +95,13 @@ export function SyncView() {
     adoptableDetectedMods.every((d) => d.confidence === "verified");
   const attentionMods = enabledMods.filter(
     (m) => missingIds.has(m.id) || outdatedMap.has(m.id),
+  );
+  const queueEligibleMods =
+    manifest && syncReport
+      ? getEligibleUpdateQueueMods(manifest, syncReport)
+      : [];
+  const queueRunning = Boolean(
+    updateQueue && !getQueueProgress(updateQueue).isFinished,
   );
   const syncedMods = enabledMods.filter((m) => syncedIdSet.has(m.id));
   const configDrifts = syncReport?.config_drifts ?? [];
@@ -130,7 +142,7 @@ export function SyncView() {
       : isClean
         ? `All ${syncedMods.length} mods, Synced Configs, UE4SS, and merged assets match the squad manifest.`
         : needsModCount > 0
-          ? "Download missing or outdated archives via Nexus (nxm://) or drop .zip / .7z / .rar files anywhere on this window."
+          ? "Start the Update Queue to download missing or outdated mods on Nexus automatically from your Downloads folder, or drop .zip / .7z / .rar archives onto this window."
           : configDrifts.length > 0
             ? "Apply the latest curator-tuned Synced Configs (always_sync backs up local files before overwriting)."
             : mergeRequired
@@ -621,24 +633,44 @@ export function SyncView() {
         </section>
       )}
 
+      {/* Active Update Queue Panel */}
+      {manifest && !vanillaMode && updateQueue && <UpdateQueuePanel />}
+
       {/* Needs Attention Block */}
       {manifest && (attentionMods.length > 0 || configDrifts.length > 0) && (
         <section className="space-y-3">
-          <div className="flex items-center justify-between px-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-500">
               Needs Attention ({attentionMods.length + configDrifts.length})
             </h2>
-            {configDrifts.length > 0 && !vanillaMode && (
-              <button
-                type="button"
-                disabled={Boolean(busyAction)}
-                onClick={() => void syncConfigs()}
-                className="text-xs text-amber-300 hover:text-amber-200 transition cursor-pointer disabled:opacity-50"
-              >
-                Sync {configDrifts.length} Config
-                {configDrifts.length === 1 ? "" : "s"} →
-              </button>
-            )}
+            <div className="flex items-center gap-3">
+              {queueEligibleMods.length > 0 && !vanillaMode && (
+                <button
+                  type="button"
+                  disabled={queueRunning || Boolean(busyAction)}
+                  onClick={() => void startUpdateQueue()}
+                  className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 font-semibold text-xs transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {queueRunning
+                      ? "Update Queue Active"
+                      : `Update All (${queueEligibleMods.length})`}
+                  </span>
+                </button>
+              )}
+              {configDrifts.length > 0 && !vanillaMode && (
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void syncConfigs()}
+                  className="text-xs text-amber-300 hover:text-amber-200 transition cursor-pointer disabled:opacity-50"
+                >
+                  Sync {configDrifts.length} Config
+                  {configDrifts.length === 1 ? "" : "s"} →
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="rounded-2xl border border-amber-500/20 bg-amber-500/[0.03] divide-y divide-white/[0.06] overflow-hidden">
@@ -684,18 +716,30 @@ export function SyncView() {
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => void openExternal(downloadUrl)}
-                      className="shrink-0 px-4 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold transition cursor-pointer inline-flex items-center justify-center gap-1.5"
-                    >
-                      <span>
-                        {mod.source.type === "nexus"
-                          ? "Download on Nexus"
-                          : "Download Archive"}
-                      </span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </button>
+                    {mod.source.type === "nexus" && !vanillaMode ? (
+                      <button
+                        type="button"
+                        disabled={queueRunning || Boolean(busyAction)}
+                        onClick={() => void startUpdateQueue(mod.id)}
+                        className="shrink-0 px-4 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold transition cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Update</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void openExternal(downloadUrl)}
+                        className="shrink-0 px-4 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold transition cursor-pointer inline-flex items-center justify-center gap-1.5"
+                      >
+                        <span>
+                          {mod.source.type === "nexus"
+                            ? "Download on Nexus"
+                            : "Download Archive"}
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
 
                   {progress && (

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State, Url};
@@ -17,6 +17,10 @@ use crate::curator::{
 use crate::deploy::{deploy_synced_config, ConfigDeployOutcome};
 use crate::diff::{diff_against_game_install, SyncReport};
 use crate::downloader::ReqwestDownloadTransport;
+use crate::downloads_watcher::{
+    resolve_downloads_dir, start_downloads_watcher as run_start_downloads_watcher,
+    DownloadsWatcherHandle, DownloadsWatcherParams, DownloadsWatcherStatus, WatcherConfig,
+};
 use crate::github::GitHubFetcher;
 use crate::intake::{
     download_and_deploy_mod, ingest_dropped_archive_with_progress, IntakeResult,
@@ -26,7 +30,7 @@ use crate::launch::{
     LaunchPreflightReport,
 };
 use crate::layout::AppDataLayout;
-use crate::ledger::{normalize_rel_path, DeployedMod, DeploymentLedger};
+use crate::ledger::{normalize_rel_path, with_locked_ledger, DeployedMod, DeploymentLedger};
 use crate::manifest::SquadPackManifest;
 use crate::merger::{
     compute_merge_fingerprint, default_dotnet_detector, default_merger_exe_fallback,
@@ -55,6 +59,47 @@ use crate::vanilla::{disable_vanilla_mode, enable_vanilla_mode, VanillaReport};
 
 #[derive(Debug, Default)]
 pub struct DevNxmRegistryState(pub InMemoryNxmRegistryStore);
+
+#[derive(Debug, Default)]
+pub struct DownloadsWatcherState(pub Mutex<Option<DownloadsWatcherHandle>>);
+
+impl DownloadsWatcherState {
+    pub fn stop_current(&self) -> Result<(), String> {
+        let handle = self
+            .0
+            .lock()
+            .map_err(|_| "Downloads watcher state lock poisoned".to_string())?
+            .take();
+        if let Some(handle) = handle {
+            handle.stop();
+        }
+        Ok(())
+    }
+
+    pub fn replace(&self, handle: DownloadsWatcherHandle) -> Result<(), String> {
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| "Downloads watcher state lock poisoned".to_string())?;
+        let previous = guard.replace(handle);
+        drop(guard);
+        if let Some(prev) = previous {
+            prev.stop();
+        }
+        Ok(())
+    }
+
+    pub fn untrack_mod(&self, mod_id: &str) -> Result<(), String> {
+        let guard = self
+            .0
+            .lock()
+            .map_err(|_| "Downloads watcher state lock poisoned".to_string())?;
+        if let Some(handle) = guard.as_ref() {
+            handle.untrack_mod(mod_id);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformInfo {
@@ -560,6 +605,81 @@ pub async fn sync_configs(
 }
 
 #[tauri::command]
+pub fn get_default_downloads_dir(app: AppHandle) -> Option<String> {
+    app.path()
+        .download_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn start_downloads_watcher(
+    app: AppHandle,
+    watcher_state: State<'_, DownloadsWatcherState>,
+    manifest: SquadPackManifest,
+    queued_mod_ids: Vec<String>,
+) -> Result<DownloadsWatcherStatus, String> {
+    watcher_state.stop_current()?;
+
+    let ctx = load_command_context(&app)?;
+    let os_downloads = app.path().download_dir().ok();
+    let Some(watch_dir) =
+        resolve_downloads_dir(ctx.settings.downloads_dir_override.as_deref(), os_downloads)
+    else {
+        return Ok(DownloadsWatcherStatus {
+            active: false,
+            watched_dir: None,
+            error: Some(
+                "Could not determine your Downloads folder. Set a Downloads Folder override in Settings or drag-and-drop archives onto the window."
+                    .to_string(),
+            ),
+        });
+    };
+
+    let watched_dir_str = watch_dir.to_string_lossy().into_owned();
+    let app_arc = Arc::new(app);
+    match run_start_downloads_watcher(DownloadsWatcherParams {
+        watch_dir,
+        manifest,
+        queued_mod_ids,
+        install: ctx.install,
+        layout: ctx.layout,
+        config: WatcherConfig::default(),
+        event_sink: app_arc.clone(),
+        progress_sink: app_arc,
+    }) {
+        Ok(handle) => {
+            watcher_state.replace(handle)?;
+            Ok(DownloadsWatcherStatus {
+                active: true,
+                watched_dir: Some(watched_dir_str),
+                error: None,
+            })
+        }
+        Err(err) => Ok(DownloadsWatcherStatus {
+            active: false,
+            watched_dir: Some(watched_dir_str),
+            error: Some(err.to_string()),
+        }),
+    }
+}
+
+#[tauri::command]
+pub fn untrack_downloads_watcher_mod(
+    watcher_state: State<'_, DownloadsWatcherState>,
+    mod_id: String,
+) -> Result<(), String> {
+    watcher_state.untrack_mod(&mod_id)
+}
+
+#[tauri::command]
+pub fn stop_downloads_watcher(
+    watcher_state: State<'_, DownloadsWatcherState>,
+) -> Result<(), String> {
+    watcher_state.stop_current()
+}
+
+#[tauri::command]
 pub async fn ingest_archive_file(
     app: AppHandle,
     archive_path: String,
@@ -568,21 +688,17 @@ pub async fn ingest_archive_file(
     let ctx = load_command_context(&app)?;
 
     tokio::task::spawn_blocking(move || {
-        let mut ledger =
-            DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
-        let result = ingest_dropped_archive_with_progress(
-            Path::new(&archive_path),
-            &manifest,
-            &ctx.install,
-            &ctx.layout,
-            &mut ledger,
-            &app,
-        )
-        .map_err(|err| err.to_string())?;
-        ledger
-            .save_atomic(&ctx.layout.ledger_path())
-            .map_err(|err| err.to_string())?;
-        Ok(result)
+        with_locked_ledger(&ctx.layout.ledger_path(), |ledger| {
+            ingest_dropped_archive_with_progress(
+                Path::new(&archive_path),
+                &manifest,
+                &ctx.install,
+                &ctx.layout,
+                ledger,
+                &app,
+            )
+        })
+        .map_err(|err| err.to_string())
     })
     .await
     .map_err(|err| format!("archive intake task failed: {err}"))?
