@@ -13,6 +13,7 @@ import {
   type ModTypeTag,
 } from "../lib/modHelpers";
 import { useAppStore } from "../store/useAppStore";
+import { ModUpdateProgressBar } from "./ModUpdateProgressBar";
 
 type ModFilter = "ALL" | "ATTENTION" | ModTypeTag;
 
@@ -25,6 +26,8 @@ export function ModsView() {
   const refreshModsTxt = useAppStore((s) => s.refreshModsTxt);
   const openExternal = useAppStore((s) => s.openExternal);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const modUpdateProgress = useAppStore((s) => s.modUpdateProgress);
+  const clearModUpdateProgress = useAppStore((s) => s.clearModUpdateProgress);
 
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ModFilter>("ALL");
@@ -156,6 +159,7 @@ export function ModsView() {
               const isOutdated = outdatedIds.has(mod.id);
               const isMissing = missingIds.has(mod.id);
               const installed = installedMods[mod.id];
+              const progress = modUpdateProgress[mod.id];
 
               const dotClass = !mod.enabled
                 ? "bg-zinc-600"
@@ -168,76 +172,87 @@ export function ModsView() {
               return (
                 <div
                   key={mod.id}
-                  className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-white/[0.015] transition"
+                  className="p-4 sm:px-5 space-y-2 hover:bg-white/[0.015] transition"
                 >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}
-                      />
-                      <span className="font-medium text-sm text-white">
-                        {mod.name}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}
+                        />
+                        <span className="font-medium text-sm text-white">
+                          {mod.name}
+                        </span>
+                        <span className="text-xs text-zinc-500">
+                          by {mod.author}
+                        </span>
+                        <span className="font-mono-tech text-[10px] text-zinc-500">
+                          #{mod.load_order}
+                        </span>
+                        {!mod.enabled && (
+                          <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400 text-[10px]">
+                            Disabled
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pl-4">
+                        {tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-2 py-0.5 rounded-md bg-white/[0.05] text-zinc-300 font-mono-tech text-[10px]"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                        {mod.configs.map((cfg) => (
+                          <span
+                            key={cfg.target_rel_path}
+                            className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-300 font-mono-tech text-[10px]"
+                          >
+                            {cfg.target_rel_path} ({cfg.policy})
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0 pl-4 sm:pl-0">
+                      <span className="font-mono-tech text-xs text-zinc-400">
+                        {installed && installed.version !== mod.version
+                          ? `v${installed.version} → v${mod.version}`
+                          : `v${mod.version}`}
                       </span>
-                      <span className="text-xs text-zinc-500">
-                        by {mod.author}
-                      </span>
-                      <span className="font-mono-tech text-[10px] text-zinc-500">
-                        #{mod.load_order}
-                      </span>
-                      {!mod.enabled && (
-                        <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400 text-[10px]">
-                          Disabled
+                      {(isMissing || isOutdated) && mod.enabled ? (
+                        <button
+                          type="button"
+                          onClick={() => void openExternal(getModDownloadUrl(mod))}
+                          className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <span>Nexus</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      ) : (
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-medium ${
+                            isSynced
+                              ? "bg-emerald-500/10 text-emerald-300"
+                              : "bg-white/[0.05] text-zinc-400"
+                          }`}
+                        >
+                          {isSynced ? "Synced" : mod.enabled ? "Pending" : "Off"}
                         </span>
                       )}
                     </div>
+                  </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 pl-4">
-                      {tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="px-2 py-0.5 rounded-md bg-white/[0.05] text-zinc-300 font-mono-tech text-[10px]"
-                        >
-                          {tag}
-                        </span>
-                      ))}
-                      {mod.configs.map((cfg) => (
-                        <span
-                          key={cfg.target_rel_path}
-                          className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-300 font-mono-tech text-[10px]"
-                        >
-                          {cfg.target_rel_path} ({cfg.policy})
-                        </span>
-                      ))}
+                  {progress && (
+                    <div className="pl-4">
+                      <ModUpdateProgressBar
+                        progress={progress}
+                        onDismiss={() => clearModUpdateProgress(mod.id)}
+                      />
                     </div>
-                  </div>
-
-                  <div className="flex items-center gap-3 shrink-0 pl-4 sm:pl-0">
-                    <span className="font-mono-tech text-xs text-zinc-400">
-                      {installed && installed.version !== mod.version
-                        ? `v${installed.version} → v${mod.version}`
-                        : `v${mod.version}`}
-                    </span>
-                    {(isMissing || isOutdated) && mod.enabled ? (
-                      <button
-                        type="button"
-                        onClick={() => void openExternal(getModDownloadUrl(mod))}
-                        className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1"
-                      >
-                        <span>Nexus</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
-                    ) : (
-                      <span
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium ${
-                          isSynced
-                            ? "bg-emerald-500/10 text-emerald-300"
-                            : "bg-white/[0.05] text-zinc-400"
-                        }`}
-                      >
-                        {isSynced ? "Synced" : mod.enabled ? "Pending" : "Off"}
-                      </span>
-                    )}
-                  </div>
+                  )}
                 </div>
               );
             })}

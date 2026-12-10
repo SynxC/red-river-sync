@@ -2,13 +2,18 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::deploy::{deploy_lua_mod, deploy_pak_mod, DeployError, LuaModSpec, PakTarget};
+use crate::downloader::{
+    download_to_archives_with_transport, DownloadError, DownloadTransport, ModUpdateProgress,
+    ModUpdateStage, ProgressSink,
+};
 use crate::layout::AppDataLayout;
-use crate::ledger::DeploymentLedger;
+use crate::ledger::{DeploymentLedger, LedgerError};
 use crate::manifest::{InstallTarget, ModEntry, SquadPackManifest};
 use crate::platform::GameInstall;
 use crate::staging::{sha256_file, stage_archive, StagingError};
@@ -37,6 +42,12 @@ pub enum IntakeError {
     Staging(#[from] StagingError),
     #[error("deployment failed: {0}")]
     Deploy(#[from] DeployError),
+    #[error("download failed: {0}")]
+    Download(#[from] DownloadError),
+    #[error("Deployment Ledger error: {0}")]
+    Ledger(#[from] LedgerError),
+    #[error("intake background task failed: {0}")]
+    TaskJoin(String),
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 }
@@ -52,7 +63,7 @@ pub fn find_mod_by_sha256<'a>(
         .find(|entry| entry.sha256.trim().eq_ignore_ascii_case(&normalized))
 }
 
-/// Hashes a dropped `.zip`/`.7z` archive, matches it against `SquadPackManifest.mods[]`
+/// Hashes a dropped `.zip`/`.7z`/`.rar` archive, matches it against `SquadPackManifest.mods[]`
 /// by SHA-256, stores and extracts it into the **Staging Area**, deploys its `install_rules`
 /// into `GameInstall`, removes any orphaned files from prior versions of the same mod, and
 /// records both deployed files and `record_mod(...)` in the **Deployment Ledger**.
@@ -63,10 +74,32 @@ pub fn ingest_dropped_archive(
     layout: &AppDataLayout,
     ledger: &mut DeploymentLedger,
 ) -> Result<IntakeResult, IntakeError> {
+    ingest_dropped_archive_with_progress(
+        archive_path,
+        manifest,
+        install,
+        layout,
+        ledger,
+        &|_| {},
+    )
+}
+
+/// Same as [`ingest_dropped_archive`], while emitting `mod-update-progress` events
+/// (`verifying` -> `extracting` -> `deploying` -> `done`, or `failed` on error)
+/// once the archive matches a **Mod Entry** in the **Squad Pack** manifest.
+pub fn ingest_dropped_archive_with_progress(
+    archive_path: &Path,
+    manifest: &SquadPackManifest,
+    install: &GameInstall,
+    layout: &AppDataLayout,
+    ledger: &mut DeploymentLedger,
+    sink: &dyn ProgressSink,
+) -> Result<IntakeResult, IntakeError> {
     if ledger.vanilla_mode {
         return Err(IntakeError::VanillaModeActive);
     }
 
+    let file_size = fs::metadata(archive_path).map(|m| m.len()).unwrap_or(0);
     let actual_sha256 = sha256_file(archive_path)?;
     let mod_entry = find_mod_by_sha256(manifest, &actual_sha256).ok_or_else(|| {
         IntakeError::UnmatchedArchive {
@@ -75,7 +108,54 @@ pub fn ingest_dropped_archive(
         }
     })?;
 
-    stage_and_deploy_mod(archive_path, &actual_sha256, mod_entry, install, layout, ledger)
+    sink.emit(ModUpdateProgress::new(
+        &mod_entry.id,
+        ModUpdateStage::Verifying,
+        file_size,
+        Some(file_size),
+        None,
+    ));
+
+    let result = stage_and_deploy_mod_with_progress(
+        archive_path,
+        &actual_sha256,
+        mod_entry,
+        install,
+        layout,
+        ledger,
+        |stage| {
+            sink.emit(ModUpdateProgress::new(
+                &mod_entry.id,
+                stage,
+                file_size,
+                Some(file_size),
+                None,
+            ));
+        },
+    );
+
+    match result {
+        Ok(intake_result) => {
+            sink.emit(ModUpdateProgress::new(
+                &mod_entry.id,
+                ModUpdateStage::Done,
+                file_size,
+                Some(file_size),
+                None,
+            ));
+            Ok(intake_result)
+        }
+        Err(err) => {
+            sink.emit(ModUpdateProgress::new(
+                &mod_entry.id,
+                ModUpdateStage::Failed,
+                file_size,
+                Some(file_size),
+                Some(err.to_string()),
+            ));
+            Err(err)
+        }
+    }
 }
 
 pub fn stage_and_deploy_mod(
@@ -86,6 +166,29 @@ pub fn stage_and_deploy_mod(
     layout: &AppDataLayout,
     ledger: &mut DeploymentLedger,
 ) -> Result<IntakeResult, IntakeError> {
+    stage_and_deploy_mod_with_progress(
+        source_archive_path,
+        actual_sha256,
+        mod_entry,
+        install,
+        layout,
+        ledger,
+        |_| {},
+    )
+}
+
+pub fn stage_and_deploy_mod_with_progress<F>(
+    source_archive_path: &Path,
+    actual_sha256: &str,
+    mod_entry: &ModEntry,
+    install: &GameInstall,
+    layout: &AppDataLayout,
+    ledger: &mut DeploymentLedger,
+    mut on_stage: F,
+) -> Result<IntakeResult, IntakeError>
+where
+    F: FnMut(ModUpdateStage),
+{
     if ledger.vanilla_mode {
         return Err(IntakeError::VanillaModeActive);
     }
@@ -105,6 +208,7 @@ pub fn stage_and_deploy_mod(
         }
     }
 
+    on_stage(ModUpdateStage::Extracting);
     let staged_dir = stage_archive(
         layout,
         &stored_archive_path,
@@ -113,6 +217,7 @@ pub fn stage_and_deploy_mod(
         &mod_entry.version,
     )?;
 
+    on_stage(ModUpdateStage::Deploying);
     let prior_mod_files: Vec<String> = ledger
         .files
         .iter()
@@ -188,6 +293,84 @@ pub fn stage_and_deploy_mod(
         staged_dir,
         deployed_files,
     })
+}
+
+/// Streams a **Mod Entry** archive from `url`, verifies its SHA-256 against the
+/// pinned Squad Pack hash, extracts it into the **Staging Area**, deploys its
+/// files, persists the **Deployment Ledger**, and emits `mod-update-progress`
+/// events for every stage (`downloading` -> `verifying` -> `extracting` ->
+/// `deploying` -> `done`, or `failed` on any error).
+pub async fn download_and_deploy_mod(
+    url: &str,
+    mod_entry: ModEntry,
+    install: GameInstall,
+    layout: AppDataLayout,
+    transport: &dyn DownloadTransport,
+    sink: Arc<dyn ProgressSink>,
+) -> Result<IntakeResult, IntakeError> {
+    let downloaded = download_to_archives_with_transport(
+        url,
+        Some(&mod_entry.sha256),
+        &mod_entry.id,
+        &layout,
+        transport,
+        sink.as_ref(),
+    )
+    .await?;
+
+    let mod_id = mod_entry.id.clone();
+    let bytes_written = downloaded.bytes_written;
+    let total_bytes = downloaded.total_bytes;
+    let stage_sink = sink.clone();
+
+    let deploy_result: Result<IntakeResult, IntakeError> = tokio::task::spawn_blocking(move || {
+        let mut ledger = DeploymentLedger::load(&layout.ledger_path())?;
+        let emit_stage_id = mod_entry.id.clone();
+        let result = stage_and_deploy_mod_with_progress(
+            &downloaded.path,
+            &downloaded.sha256,
+            &mod_entry,
+            &install,
+            &layout,
+            &mut ledger,
+            |stage| {
+                stage_sink.emit(ModUpdateProgress::new(
+                    &emit_stage_id,
+                    stage,
+                    bytes_written,
+                    total_bytes,
+                    None,
+                ));
+            },
+        )?;
+        ledger.save_atomic(&layout.ledger_path())?;
+        Ok(result)
+    })
+    .await
+    .unwrap_or_else(|err| Err(IntakeError::TaskJoin(err.to_string())));
+
+    match deploy_result {
+        Ok(result) => {
+            sink.emit(ModUpdateProgress::new(
+                &mod_id,
+                ModUpdateStage::Done,
+                bytes_written,
+                total_bytes,
+                None,
+            ));
+            Ok(result)
+        }
+        Err(err) => {
+            sink.emit(ModUpdateProgress::new(
+                &mod_id,
+                ModUpdateStage::Failed,
+                bytes_written,
+                total_bytes,
+                Some(err.to_string()),
+            ));
+            Err(err)
+        }
+    }
 }
 
 fn derive_lua_mod_folder_name(from: &str, fallback_mod_id: &str) -> String {

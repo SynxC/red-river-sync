@@ -1,5 +1,23 @@
 import type { ConfigPolicy } from "./manifest";
 
+export const MOD_UPDATE_PROGRESS_EVENT = "mod-update-progress" as const;
+
+export type ModUpdateStage =
+  | "downloading"
+  | "verifying"
+  | "extracting"
+  | "deploying"
+  | "done"
+  | "failed";
+
+export interface ModUpdateProgress {
+  mod_id: string;
+  stage: ModUpdateStage;
+  downloaded_bytes: number;
+  total_bytes?: number | null;
+  message?: string | null;
+}
+
 export interface MissingMod {
   mod_id: string;
   name: string;

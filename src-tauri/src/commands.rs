@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::Arc;
 
-use reqwest::header::USER_AGENT;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State, Url};
 
@@ -18,8 +16,11 @@ use crate::curator::{
 };
 use crate::deploy::{deploy_synced_config, ConfigDeployOutcome};
 use crate::diff::{diff_against_game_install, SyncReport};
+use crate::downloader::ReqwestDownloadTransport;
 use crate::github::GitHubFetcher;
-use crate::intake::{ingest_dropped_archive, stage_and_deploy_mod, IntakeResult};
+use crate::intake::{
+    download_and_deploy_mod, ingest_dropped_archive_with_progress, IntakeResult,
+};
 use crate::launch::{
     evaluate_launch_preflight, launch_game as platform_launch_game, LaunchGameResult,
     LaunchPreflightReport,
@@ -50,12 +51,7 @@ use crate::quarantine::{
     QuarantineReport,
 };
 use crate::settings::AppSettings;
-use crate::staging::sha256_file;
 use crate::vanilla::{disable_vanilla_mode, enable_vanilla_mode, VanillaReport};
-
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
-const DEFAULT_USER_AGENT: &str = "red-river-sync/0.1";
-static DOWNLOAD_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Default)]
 pub struct DevNxmRegistryState(pub InMemoryNxmRegistryStore);
@@ -574,12 +570,13 @@ pub async fn ingest_archive_file(
     tokio::task::spawn_blocking(move || {
         let mut ledger =
             DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
-        let result = ingest_dropped_archive(
+        let result = ingest_dropped_archive_with_progress(
             Path::new(&archive_path),
             &manifest,
             &ctx.install,
             &ctx.layout,
             &mut ledger,
+            &app,
         )
         .map_err(|err| err.to_string())?;
         ledger
@@ -631,75 +628,17 @@ pub async fn ingest_nxm_link(
         .map(|l| l.uri.clone())
         .ok_or_else(|| "Nexus API returned no CDN download mirrors for this file.".to_string())?;
 
-    let client = reqwest::Client::builder()
-        .timeout(DOWNLOAD_TIMEOUT)
-        .build()
-        .map_err(|err| format!("failed to initialize HTTP client: {err}"))?;
-    let response = client
-        .get(&download_uri)
-        .header(USER_AGENT, DEFAULT_USER_AGENT)
-        .send()
-        .await
-        .map_err(|err| format!("failed to download archive from Nexus CDN: {err}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "Nexus CDN download failed with HTTP status {}",
-            response.status().as_u16()
-        ));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| format!("failed to read Nexus CDN download stream: {err}"))?;
-
-    let archives_dir = ctx.layout.archives_dir();
-    fs::create_dir_all(&archives_dir)
-        .map_err(|err| format!("failed to create archives directory: {err}"))?;
-    let counter = DOWNLOAD_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_archive = archives_dir.join(format!(
-        ".nxm-download-{}-{counter}.tmp",
-        std::process::id()
-    ));
-    fs::write(&temp_archive, &bytes)
-        .map_err(|err| format!("failed to save downloaded archive: {err}"))?;
-
-    tokio::task::spawn_blocking(move || {
-        let actual_sha = match sha256_file(&temp_archive) {
-            Ok(sha) => sha,
-            Err(err) => {
-                let _ = fs::remove_file(&temp_archive);
-                return Err(err.to_string());
-            }
-        };
-
-        let mut ledger = match DeploymentLedger::load(&ctx.layout.ledger_path()) {
-            Ok(l) => l,
-            Err(err) => {
-                let _ = fs::remove_file(&temp_archive);
-                return Err(err.to_string());
-            }
-        };
-
-        let result = stage_and_deploy_mod(
-            &temp_archive,
-            &actual_sha,
-            &mod_entry,
-            &ctx.install,
-            &ctx.layout,
-            &mut ledger,
-        )
-        .map_err(|err| err.to_string());
-
-        let _ = fs::remove_file(&temp_archive);
-
-        let result = result?;
-        ledger
-            .save_atomic(&ctx.layout.ledger_path())
-            .map_err(|err| err.to_string())?;
-        Ok(result)
-    })
+    let transport = ReqwestDownloadTransport::new().map_err(|err| err.to_string())?;
+    download_and_deploy_mod(
+        &download_uri,
+        mod_entry,
+        ctx.install,
+        ctx.layout,
+        &transport,
+        Arc::new(app),
+    )
     .await
-    .map_err(|err| format!("nxm intake task failed: {err}"))?
+    .map_err(|err| err.to_string())
 }
 
 #[tauri::command]

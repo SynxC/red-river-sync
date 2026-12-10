@@ -3,6 +3,7 @@ pub mod commands;
 pub mod curator;
 pub mod deploy;
 pub mod diff;
+pub mod downloader;
 pub mod github;
 pub mod intake;
 pub mod launch;

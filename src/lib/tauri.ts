@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 import {
+  MOD_UPDATE_PROGRESS_EVENT,
   NXM_LINK_RECEIVED_EVENT,
   type AdoptModsReport,
   type AppSettings,
@@ -20,6 +21,7 @@ import {
   type LaunchGameResult,
   type LaunchPreflightReport,
   type MergeRunReport,
+  type ModUpdateProgress,
   type ModsTxtSnapshot,
   type NexusUserValidation,
   type NxmLink,
@@ -234,6 +236,14 @@ export const tauriApi = {
 
   onNxmLinkReceived(handler: (link: NxmLink) => void): Promise<UnlistenFn> {
     return listen<NxmLink>(NXM_LINK_RECEIVED_EVENT, (event) => {
+      handler(event.payload);
+    });
+  },
+
+  onModUpdateProgress(
+    handler: (progress: ModUpdateProgress) => void,
+  ): Promise<UnlistenFn> {
+    return listen<ModUpdateProgress>(MOD_UPDATE_PROGRESS_EVENT, (event) => {
       handler(event.payload);
     });
   },

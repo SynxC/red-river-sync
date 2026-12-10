@@ -21,6 +21,7 @@ import {
 import { getModDownloadUrl, getModTypeTags } from "../lib/modHelpers";
 import { useAppStore } from "../store/useAppStore";
 import type { LaunchWarningKind } from "../types";
+import { ModUpdateProgressBar } from "./ModUpdateProgressBar";
 
 const WARNING_KIND_LABEL: Record<LaunchWarningKind, string> = {
   missing_mods: "Missing Mods",
@@ -50,6 +51,8 @@ export function SyncView() {
   const platform = useAppStore((s) => s.platform);
   const launchPreflight = useAppStore((s) => s.launchPreflight);
   const launchingGame = useAppStore((s) => s.launchingGame);
+  const modUpdateProgress = useAppStore((s) => s.modUpdateProgress);
+  const clearModUpdateProgress = useAppStore((s) => s.clearModUpdateProgress);
 
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const refreshSquadPack = useAppStore((s) => s.refreshSquadPack);
@@ -643,54 +646,64 @@ export function SyncView() {
               const outdated = outdatedMap.get(mod.id);
               const tags = getModTypeTags(mod);
               const downloadUrl = getModDownloadUrl(mod);
+              const progress = modUpdateProgress[mod.id];
 
               return (
                 <div
                   key={mod.id}
-                  className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  className="p-4 sm:px-5 space-y-2"
                 >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-sm text-white">
-                        {mod.name}
-                      </span>
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 font-medium">
-                        {outdated
-                          ? outdated.installed_version
-                            ? `v${outdated.installed_version} → v${mod.version}`
-                            : `Update to v${mod.version}`
-                          : `Missing · v${mod.version}`}
-                      </span>
-                      {tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="px-1.5 py-0.5 rounded-md bg-white/[0.05] text-zinc-400 font-mono-tech text-[10px]"
-                        >
-                          {tag}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-sm text-white">
+                          {mod.name}
                         </span>
-                      ))}
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 font-medium">
+                          {outdated
+                            ? outdated.installed_version
+                              ? `v${outdated.installed_version} → v${mod.version}`
+                              : `Update to v${mod.version}`
+                            : `Missing · v${mod.version}`}
+                        </span>
+                        {tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-1.5 py-0.5 rounded-md bg-white/[0.05] text-zinc-400 font-mono-tech text-[10px]"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-xs text-zinc-400 flex flex-wrap items-center gap-2">
+                        <span>by {mod.author}</span>
+                        <span className="text-zinc-600">·</span>
+                        <span className="font-mono-tech text-[11px] text-zinc-500">
+                          SHA {mod.sha256.slice(0, 10)}…
+                        </span>
+                      </div>
                     </div>
-                    <div className="text-xs text-zinc-400 flex flex-wrap items-center gap-2">
-                      <span>by {mod.author}</span>
-                      <span className="text-zinc-600">·</span>
-                      <span className="font-mono-tech text-[11px] text-zinc-500">
-                        SHA {mod.sha256.slice(0, 10)}…
+
+                    <button
+                      type="button"
+                      onClick={() => void openExternal(downloadUrl)}
+                      className="shrink-0 px-4 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold transition cursor-pointer inline-flex items-center justify-center gap-1.5"
+                    >
+                      <span>
+                        {mod.source.type === "nexus"
+                          ? "Download on Nexus"
+                          : "Download Archive"}
                       </span>
-                    </div>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => void openExternal(downloadUrl)}
-                    className="shrink-0 px-4 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold transition cursor-pointer inline-flex items-center justify-center gap-1.5"
-                  >
-                    <span>
-                      {mod.source.type === "nexus"
-                        ? "Download on Nexus"
-                        : "Download Archive"}
-                    </span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </button>
+                  {progress && (
+                    <ModUpdateProgressBar
+                      progress={progress}
+                      onDismiss={() => clearModUpdateProgress(mod.id)}
+                    />
+                  )}
                 </div>
               );
             })}

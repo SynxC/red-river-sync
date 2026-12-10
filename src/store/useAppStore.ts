@@ -15,6 +15,7 @@ import {
   type GameInstall,
   type KnownDirectoryTarget,
   type LaunchPreflightReport,
+  type ModUpdateProgress,
   type ModsTxtSnapshot,
   type NexusUserValidation,
   type NxmLink,
@@ -99,6 +100,7 @@ interface AppState {
   installedMods: Record<string, DeployedMod>;
   expectedMergeFingerprint: string | null;
   modsTxt: ModsTxtSnapshot | null;
+  modUpdateProgress: Record<string, ModUpdateProgress>;
 
   unmanagedFiles: string[];
   detectedExistingMods: DetectedExistingMod[];
@@ -154,6 +156,8 @@ interface AppState {
   openDirectory: (target: KnownDirectoryTarget) => Promise<void>;
   ingestArchives: (paths: string[]) => Promise<void>;
   handleNxmLink: (link: NxmLink) => Promise<void>;
+  handleModUpdateProgress: (progress: ModUpdateProgress) => void;
+  clearModUpdateProgress: (modId: string) => void;
 
   saveSettings: (next: AppSettings) => Promise<boolean>;
   redetectGameInstall: (
@@ -196,6 +200,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   installedMods: {},
   expectedMergeFingerprint: null,
   modsTxt: null,
+  modUpdateProgress: {},
 
   unmanagedFiles: [],
   detectedExistingMods: [],
@@ -719,6 +724,34 @@ export const useAppStore = create<AppState>((set, get) => ({
     } finally {
       set({ busyAction: null });
     }
+  },
+
+  handleModUpdateProgress: (progress) => {
+    set((state) => ({
+      modUpdateProgress: {
+        ...state.modUpdateProgress,
+        [progress.mod_id]: progress,
+      },
+    }));
+
+    if (progress.stage === "done") {
+      const modId = progress.mod_id;
+      window.setTimeout(() => {
+        const current = get().modUpdateProgress[modId];
+        if (current && current.stage === "done") {
+          get().clearModUpdateProgress(modId);
+        }
+      }, 2500);
+    }
+  },
+
+  clearModUpdateProgress: (modId) => {
+    set((state) => {
+      if (!(modId in state.modUpdateProgress)) return state;
+      const next = { ...state.modUpdateProgress };
+      delete next[modId];
+      return { modUpdateProgress: next };
+    });
   },
 
   saveSettings: async (next) => {

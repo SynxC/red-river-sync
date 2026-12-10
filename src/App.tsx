@@ -19,25 +19,43 @@ export default function App() {
   const clearError = useAppStore((s) => s.clearError);
   const initialize = useAppStore((s) => s.initialize);
   const handleNxmLink = useAppStore((s) => s.handleNxmLink);
+  const handleModUpdateProgress = useAppStore((s) => s.handleModUpdateProgress);
 
   useEffect(() => {
     void initialize();
 
     if (!isTauriRuntime()) return;
 
-    let unlisten: (() => void) | null = null;
-    void tauriApi
-      .onNxmLinkReceived((link) => {
-        void handleNxmLink(link);
-      })
-      .then((fn) => {
-        unlisten = fn;
+    let disposed = false;
+    const unlisteners: (() => void)[] = [];
+    const register = (promise: Promise<() => void>) => {
+      void promise.then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisteners.push(fn);
+        }
       });
+    };
+
+    register(
+      tauriApi.onNxmLinkReceived((link) => {
+        void handleNxmLink(link);
+      }),
+    );
+    register(
+      tauriApi.onModUpdateProgress((progress) => {
+        handleModUpdateProgress(progress);
+      }),
+    );
 
     return () => {
-      if (unlisten) unlisten();
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
     };
-  }, [initialize, handleNxmLink]);
+  }, [initialize, handleNxmLink, handleModUpdateProgress]);
 
   return (
     <div className="min-h-screen bg-[#0D0E12] text-zinc-100">
