@@ -6,5 +6,10 @@ We host the Squad Pack manifest and Synced Configs in a Git repository and resol
 - **Private Squad Mirror (e.g. Cloudflare R2)**: Deferred to keep v1 zero-infrastructure and avoid redistributing mod archives. The manifest `source` field uses a tagged union (`nexus` vs `direct`) so a private mirror can be added later without breaking the schema.
 
 ## Consequences
-- Friends must complete a one-time Nexus auth setup (SSO or personal API key) and click "Mod Manager Download" on the Nexus file pages opened by the app when mods are missing or outdated.
+- Friends must complete a one-time Nexus auth setup (SSO or personal API key) for Curator update checks, and download missing or outdated mods from the Nexus file pages opened by the app.
 - `nxm://` protocol registration must be opt-in so friends who use Vortex or MO2 for other games do not have their links hijacked.
+
+## Amendment (Incursion Red River Manual Download + Downloads Watcher)
+Nexus Mods disables **Mod Manager Download (`nxm://`)** on the website for games without official Vortex support, including *Incursion Red River* (`incursionredriver`), leaving **Manual Download** as the only working browser download option for free accounts.
+- **Primary free-account flow:** The app opens each missing/outdated Mod Entry's Nexus file page for **Manual Download** and automatically watches the user's `Downloads` folder during an **Update Queue** session (in addition to window drag-and-drop), matching completed `.zip`/`.7z`/`.rar` archives by SHA-256.
+- **`nxm://` retained:** Existing `nxm://` deep-link handling and opt-in protocol registration remain supported so they work automatically if Nexus Mods enables Vortex/Mod Manager downloads for *Incursion Red River* in the future.

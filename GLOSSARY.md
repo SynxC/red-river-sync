@@ -36,6 +36,14 @@ _Avoid_: Conflicting mod, patch mod
 A deterministic hash of the active **Merge Inputs** and their versions used to detect when a fresh merge is required.
 _Avoid_: Merge hash, build hash
 
+**UE4SS Requirement**:
+The range of UE4SS versions a **Mod Entry** is known to work with, as declared by the **Curator**.
+_Avoid_: UE4SS dependency, compatibility version
+
+**Update Queue**:
+An ordered list of missing or outdated **Mod Entries** that a squad member works through one Nexus download at a time to match the **Squad Pack**.
+_Avoid_: Download list, batch update
+
 **Vanilla Mode**:
 A reversible state in which all files tracked by the **Deployment Ledger** are removed from the game directory while keeping the **Staging Area** intact.
 _Avoid_: Safe mode, clean mode, uninstall

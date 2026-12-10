@@ -109,3 +109,102 @@ flowchart TD
   - Wire `tauri-plugin-updater` + `tauri-plugin-process` in Rust & Settings UI.
   - Add `.github/workflows/release.yml` (`windows-latest` + `tauri-apps/tauri-action`) to build signed Windows installers and publish `latest.json` to GitHub Releases.
 - **Done when:** Pre-flight guard tests pass, CI workflow validates cleanly, and a tagged test build produces a Windows `.exe`/`.msi` + `latest.json`.
+
+---
+
+# Mod Updates — Implementation Tickets
+
+Lets squad members bring missing/outdated **Mod Entries** and **UE4SS** up to the versions pinned in the **Squad Pack** without leaving the app (beyond the unavoidable Nexus "Manual Download → Slow Download" click for free accounts).
+
+**Constraints:**
+- Every squad member uses a **free** Nexus account. No Premium direct-download API path (per [ADR 0002](adr/0002-git-manifest-and-nxm-guided-downloads.md)).
+- Nexus Mods currently disables **Mod Manager Download (`nxm://`)** for *Incursion Red River* (no official Vortex support on Nexus yet), so free-account Nexus downloads use **Manual Download** in the browser paired with an automatic **`Downloads` folder watcher** (plus drag-and-drop fallback). Existing `nxm://` handling is kept intact in case Nexus enables it later.
+- Curator in-app updates (bumping pinned mods to newer Nexus files) are **deferred** (see "Deferred" below).
+- UE4SS compatibility is declared by the **Curator** per **Mod Entry** and enforced by the app (per [ADR 0004](adr/0004-curator-declared-ue4ss-requirements.md)).
+
+```mermaid
+flowchart TD
+    U1["U1: Streaming Downloader & Progress Events"]
+    U2["U2: Update Queue (Guided Downloads + Watcher)"]
+    U3["U3: UE4SS Requirement Validation"]
+    U4["U4: UE4SS Install & Update"]
+
+    U1 --> U2
+    U1 --> U4
+    U3 --> U4
+```
+
+Recommended order: **U1 → U2**, then **U3 → U4**. U3 has no blockers and can be worked in parallel with U1/U2.
+
+---
+
+## U1 — Streaming Downloader & Progress Events
+- **Blocked by:** None
+- **Scope:**
+  - Extract a reusable `download_to_archives(url, expected_sha256?, mod_id, app)` in Rust that streams the response to a temp file in `archives/` via `Response::chunk()` (no new `reqwest` `stream` feature needed), replacing the in-memory `response.bytes().await` in `ingest_nxm_link`.
+  - Emit a Tauri event `mod-update-progress` with `{ mod_id, stage: "downloading" | "verifying" | "extracting" | "deploying" | "done" | "failed", downloaded_bytes, total_bytes?, message? }`. Throttle `downloading` events (e.g. ≥ 250 ms or ≥ 1% apart).
+  - Verify SHA-256 against the target **Mod Entry** before staging; on mismatch delete the temp file and fail with a clear error (archive did not match the pinned version).
+  - Always clean up temp files on failure or cancellation.
+  - Refactor `ingest_nxm_link` to use the downloader and emit progress for every stage through `stage_and_deploy_mod`.
+  - Frontend: subscribe to `mod-update-progress` in the store; show an inline progress bar on the affected row in **Sync View** "Needs Attention" and **Mods View**.
+- **Done when:** Tests (with a mock HTTP server or injectable transport) verify that chunked download writes the exact bytes, SHA-256 mismatch removes the temp file and errors, a mid-stream failure leaves no temp file, and progress events arrive in stage order. Downloading a large archive via simulated `nxm://` on macOS shows live progress without freezing the UI.
+
+## U2 — Update Queue (Guided Manual Downloads + `Downloads` Watcher)
+- **Blocked by:** U1
+- **Scope:**
+  - Add an **Update All** action to the **Sync View** "Needs Attention" header (and a per-mod **Update** button) that builds an **Update Queue** from `SyncReport.missing_mods` + `outdated_mods`, limited to enabled Nexus-sourced **Mod Entries** and sorted by `load_order`.
+  - Queue state in the store: `items[]` with `{ mod_id, status: "waiting" | "awaiting_download" | "ingesting" | "done" | "skipped" | "failed", error? }` plus an `active_index`.
+  - **`Downloads` folder watcher (Rust):**
+    - While an **Update Queue** is active, watch the user's `Downloads` folder (defaulting to the OS Downloads directory, overridable in Settings) for new `.zip` / `.7z` / `.rar` archives.
+    - Ignore in-progress browser temp files (`.crdownload`, `.part`, `.tmp`) and wait until a completed archive is readable/stable before hashing.
+    - When a new archive's SHA-256 matches **any** queued **Mod Entry** (users may download out of order), emit an event / ingest it via `ingest_dropped_archive_with_progress` (emitting U1 `mod-update-progress` stages `verifying` → `extracting` → `deploying` → `done` / `failed`).
+    - Unmatched archives in `Downloads` are silently ignored so unrelated downloads aren't touched.
+  - Moving through the queue:
+    - The active item opens its exact Nexus file page (`nexus_file_page_url`) for **Manual Download** and moves to `awaiting_download`.
+    - A watched download, a dropped archive whose SHA-256 matches any queued item, or an incoming `nxm://` link matching any queued item completes that item.
+    - On success, refresh the `SyncReport` and auto-open the next `waiting` item's Nexus file page.
+    - Stop watching `Downloads` when the queue completes or is cancelled.
+  - Controls: **Skip**, **Reopen Page**, **Cancel Queue**. Show a compact queue panel with per-item status, the watched folder path, and overall `n / total`.
+  - Errors:
+    - Corrupt archive / staging / deploy failure → mark `failed` with the message and continue to the next item.
+    - Unreadable/missing `Downloads` folder → show a clear notice in the queue panel (drag-and-drop still works).
+  - Keep the queue in memory only. Closing the app drops it, and the `SyncReport` rebuilds it on next launch.
+- **Done when:** Store-level tests (or pure queue-reducer tests) cover queue building and ordering, out-of-order SHA-256 matching, skip/cancel, and archive-drop completion; Rust tests verify the `Downloads` watcher ignores `.crdownload`/`.part`/`.tmp` and unmatched files, picks up a newly written matching archive, and stops cleanly on cancel. On macOS/Windows, running the queue with three outdated mods and saving archives into `Downloads` completes the queue and leaves the `SyncReport` clean.
+
+## U3 — UE4SS Requirement Validation
+- **Blocked by:** None
+- **Scope:**
+  - Add an optional `ue4ss_requirement: string` (semver range, e.g. `">=3.0.0, <4.0.0"`) to `ModEntry` in Rust + TS. Keep `schema_version: 1`; a missing field means "not declared".
+  - Add a `semver` crate dependency. Parse `manifest.ue4ss.version` leniently (strip leading `v`; treat non-semver strings such as experimental build tags as **unknown**).
+  - Derive "depends on UE4SS" from `install_rules`: any rule targeting `ue4ss_mods` or `logic_mods`.
+  - Pure `evaluate_ue4ss_compatibility(manifest) -> Ue4ssCompatibilityReport` returning, for each enabled dependent mod, one of: `compatible`, `incompatible { requirement, pinned_ue4ss }`, `undeclared`, `unknown_version`, `invalid_requirement`.
+  - Manifest validation rejects a `ue4ss_requirement` that isn't a valid semver range (hard error, so Curator typos are caught on load and export).
+  - Include the report in `SquadPackSyncSnapshot` / `SyncReport`. `incompatible` blocks UE4SS install/update (U4) and adds a pre-flight launch warning. `undeclared` / `unknown_version` show soft warnings only.
+  - UI:
+    - **Sync View:** amber "UE4SS compatibility" alert listing incompatible mods (requirement vs. pinned version).
+    - **Mods View:** `UE4SS ≥3.0` style pill per dependent mod with a status colour.
+    - **Curator View:** export shows the same report so the Curator sees conflicts before pushing.
+  - Curator export round-trips `ue4ss_requirement` unchanged.
+- **Done when:** Table-driven tests cover every compatibility status (including pak-only mods being ignored, disabled mods being ignored, `v`-prefixed and experimental UE4SS versions, and invalid ranges rejected at validation), and an exported manifest with requirements round-trips through `parse_and_validate`.
+
+## U4 — UE4SS Install & Update
+- **Blocked by:** U1, U3
+- **Scope:**
+  - **Diff:** extend the diff engine to report UE4SS as `missing` (no `ue4ss` entry in `ledger.mods`) or `outdated` (ledger version ≠ `manifest.ue4ss.version`), and include it in `is_clean` and the launch pre-flight.
+  - **Command** `sync_ue4ss`:
+    1. Refuse if U3 reports any `incompatible` enabled mod, listing the conflicting mods.
+    2. Download the `direct` source via the U1 downloader, verify `manifest.ue4ss.sha256`, and stage into `staged/ue4ss/<version>/`.
+    3. Call `deploy_ue4ss_runtime`, then `ledger.record_mod("ue4ss", version, sha256)`.
+  - **Cleanup of old-version files:** after deploying, remove files from the previous version that are owned by `UE4SS_MOD_ID` in the ledger and weren't redeployed. **Never** remove `ue4ss/Mods/mods.txt` or any file owned by another mod id (Lua mods live under `ue4ss/Mods/`).
+  - **Shared `mods.txt` ownership:** stop `mods.txt` ownership flipping between `ue4ss` and Lua mods in the ledger (e.g. mark it as a shared file that no single-mod cleanup or uninstall removes). Vanilla Mode must still remove and restore it correctly.
+  - **Preserve user/curator settings:** keep the existing `UE4SS-settings.ini` across updates unless `manifest.ue4ss.settings_override` is set (validated today but unused), in which case deploy that file. Existing `mods.txt` entries are already preserved by `deploy_ue4ss_runtime`.
+  - **Restore on failure:** if staging or deploying fails partway, restore the previous version's files from `staged/ue4ss/<old-version>/` and leave the ledger unchanged.
+  - **UI:** UE4SS row in **Sync View** "Needs Attention" (`Missing · v3.0.1` / `v2.5.2 → v3.0.1`) with an **Install / Update UE4SS** button and U1 progress. Disabled with a tooltip while U3 reports conflicts.
+- **Done when:** Round-trip tests against a temp game dir verify: fresh install; v1 → v2 update removes stale v1-only runtime files while keeping `mods.txt`, Lua mod folders, and `UE4SS-settings.ini`; an incompatible manifest blocks the update; a simulated deploy failure restores v1 exactly; and Vanilla Mode enable/disable round-trips after an update.
+
+---
+
+## Deferred (follow-up)
+- **Curator in-app updates:** pick the target Nexus file (don't auto-pick the newest MAIN file, since mods may ship several variants), check that `install_rules[].from` paths exist in the new archive, keep a persisted Curator draft manifest so the diff doesn't flag the Curator's own install as outdated, plus rollback and export.
+- **Staging Area pruning:** remove staged versions and cached archives no longer referenced by the active **Squad Pack** or the **Deployment Ledger**.
+- **Staging key collisions:** key staged dirs by `<version>-<sha8>` so a same-version re-upload can't overwrite a rollback target.
