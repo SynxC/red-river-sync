@@ -20,6 +20,7 @@ pub mod platform;
 pub mod quarantine;
 pub mod settings;
 pub mod staging;
+pub mod ue4ss_compat;
 pub mod vanilla;
 
 use tauri::{Emitter, Manager};

@@ -72,6 +72,7 @@ fn mod_entry(
         install_rules: rules,
         configs,
         expected_files: vec![],
+        ue4ss_requirement: None,
     }
 }
 

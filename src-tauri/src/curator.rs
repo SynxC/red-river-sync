@@ -16,6 +16,7 @@ use crate::nexus::{
 };
 use crate::platform::GameInstall;
 use crate::staging::{sha256_file, StagingError};
+use crate::ue4ss_compat::{evaluate_ue4ss_compatibility, Ue4ssCompatibilityReport};
 
 /// Default minimum remaining Nexus API quota (hourly or daily) required before
 /// issuing another update-check request. Prevents exhausting the user's quota.
@@ -108,6 +109,8 @@ pub struct ExportSquadPackReport {
     pub missing_local_configs: Vec<String>,
     #[serde(default)]
     pub fingerprinted_mods: usize,
+    #[serde(default)]
+    pub ue4ss_compatibility: Ue4ssCompatibilityReport,
 }
 
 /// Selects the latest `MAIN` category file from a Nexus mod's file list.
@@ -503,6 +506,7 @@ pub fn export_squad_pack_with_ledger(
 
     // Validate the generated manifest before writing anything to `export_dir`.
     SquadPackManifest::parse_and_validate(&serialized)?;
+    let ue4ss_compatibility = evaluate_ue4ss_compatibility(&updated_manifest);
 
     // Phase 2: Perform filesystem writes after all validation has passed.
     fs::create_dir_all(export_dir)?;
@@ -524,6 +528,7 @@ pub fn export_squad_pack_with_ledger(
         exported_configs,
         missing_local_configs,
         fingerprinted_mods,
+        ue4ss_compatibility,
     })
 }
 

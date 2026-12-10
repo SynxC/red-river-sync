@@ -116,6 +116,17 @@ pub struct ModEntry {
     pub configs: Vec<SyncedConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expected_files: Vec<ExpectedFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ue4ss_requirement: Option<String>,
+}
+
+impl ModEntry {
+    /// Returns `true` when any install rule targets `ue4ss_mods` or `logic_mods`.
+    pub fn depends_on_ue4ss(&self) -> bool {
+        self.install_rules.iter().any(|rule| {
+            matches!(rule.to, InstallTarget::Ue4ssMods | InstallTarget::LogicMods)
+        })
+    }
 }
 
 #[derive(Debug, Error)]
@@ -192,6 +203,9 @@ impl SquadPackManifest {
             validate_single_segment(&format!("mods[{idx}].version"), &mod_entry.version)?;
             validate_source(&format!("mods[{idx}].source"), &mod_entry.source)?;
             validate_sha256(&format!("mods[{idx}].sha256"), &mod_entry.sha256)?;
+            if let Some(ref req) = mod_entry.ue4ss_requirement {
+                validate_ue4ss_requirement(&format!("mods[{idx}].ue4ss_requirement"), req)?;
+            }
 
             for (rule_idx, rule) in mod_entry.install_rules.iter().enumerate() {
                 validate_safe_rel_path(
@@ -242,6 +256,14 @@ fn validate_non_empty(field: &str, value: &str) -> Result<(), ManifestError> {
             reason: "must not be empty".to_string(),
         });
     }
+    Ok(())
+}
+
+fn validate_ue4ss_requirement(field: &str, value: &str) -> Result<(), ManifestError> {
+    semver::VersionReq::parse(value).map_err(|err| ManifestError::InvalidField {
+        field: field.to_string(),
+        reason: format!("invalid semver range '{value}': {err}"),
+    })?;
     Ok(())
 }
 

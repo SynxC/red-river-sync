@@ -380,6 +380,7 @@ async fn full_download_and_deploy_emits_progress_stages_in_order() {
         }],
         configs: vec![],
         expected_files: vec![],
+        ue4ss_requirement: None,
     };
 
     let events: Arc<Mutex<Vec<ModUpdateProgress>>> = Arc::new(Mutex::new(Vec::new()));
@@ -464,6 +465,7 @@ async fn deploy_failure_after_download_emits_failed_stage_with_message() {
         }],
         configs: vec![],
         expected_files: vec![],
+        ue4ss_requirement: None,
     };
 
     let events: Arc<Mutex<Vec<ModUpdateProgress>>> = Arc::new(Mutex::new(Vec::new()));
@@ -670,6 +672,7 @@ async fn real_reqwest_transport_streams_large_archive_over_local_http_without_bl
         }],
         configs: vec![],
         expected_files: vec![],
+        ue4ss_requirement: None,
     };
 
     let events: Arc<Mutex<Vec<ModUpdateProgress>>> = Arc::new(Mutex::new(Vec::new()));
@@ -791,6 +794,7 @@ fn dropped_archive_intake_emits_verifying_extracting_deploying_done_progress() {
             }],
             configs: vec![],
             expected_files: vec![],
+            ue4ss_requirement: None,
         }],
     };
 

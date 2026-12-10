@@ -120,6 +120,7 @@ fn nexus_mod(id: &str, name: &str, version: &str, mod_id: u64, file_id: u64) -> 
         }],
         configs: vec![],
         expected_files: vec![],
+        ue4ss_requirement: None,
     }
 }
 
@@ -139,6 +140,7 @@ fn direct_mod(id: &str, name: &str, version: &str) -> ModEntry {
         install_rules: vec![],
         configs: vec![],
         expected_files: vec![],
+        ue4ss_requirement: None,
     }
 }
 

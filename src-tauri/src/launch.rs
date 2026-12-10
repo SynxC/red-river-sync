@@ -11,6 +11,7 @@ pub enum LaunchWarningKind {
     ConfigDrift,
     MergeRequired,
     BuildMismatch,
+    Ue4ssIncompatible,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,15 +83,6 @@ pub fn evaluate_launch_preflight(
             warnings: Vec::new(),
         };
     };
-
-    if report.is_clean {
-        return LaunchPreflightReport {
-            can_launch_cleanly: true,
-            vanilla_mode: false,
-            launch_url,
-            warnings: Vec::new(),
-        };
-    }
 
     let mut warnings = Vec::new();
 
@@ -165,6 +157,27 @@ pub fn evaluate_launch_preflight(
             detail: format!(
                 "Local Steam build is {local}, while this Squad Pack was tested against build {}.",
                 mismatch.tested_build_id
+            ),
+        });
+    }
+
+    if report.ue4ss_compatibility.has_incompatible {
+        let incompatible_names: Vec<String> = report
+            .ue4ss_compatibility
+            .incompatible_entries()
+            .map(|entry| entry.mod_name.clone())
+            .collect();
+        let count = incompatible_names.len();
+        warnings.push(LaunchWarning {
+            kind: LaunchWarningKind::Ue4ssIncompatible,
+            title: format!(
+                "{count} UE4SS-incompatible Mod {}",
+                if count == 1 { "Entry" } else { "Entries" }
+            ),
+            detail: format!(
+                "Incompatible with pinned UE4SS {}: {}.",
+                report.ue4ss_compatibility.pinned_ue4ss_version,
+                summarize_names(&incompatible_names, 3)
             ),
         });
     }

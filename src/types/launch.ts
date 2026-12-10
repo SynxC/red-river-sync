@@ -3,7 +3,8 @@ export type LaunchWarningKind =
   | "outdated_mods"
   | "config_drift"
   | "merge_required"
-  | "build_mismatch";
+  | "build_mismatch"
+  | "ue4ss_incompatible";
 
 export interface LaunchWarning {
   kind: LaunchWarningKind;

@@ -3085,6 +3085,7 @@ name = "red-river-sync"
 version = "0.1.4"
 dependencies = [
  "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "sevenz-rust",

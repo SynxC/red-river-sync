@@ -231,6 +231,7 @@ pub fn seed_dev_sandbox(
                 }],
                 configs: vec![],
                 expected_files: sc_expected,
+                ue4ss_requirement: None,
             },
             ModEntry {
                 id: "safehouse-overhaul".into(),
@@ -260,6 +261,7 @@ pub fn seed_dev_sandbox(
                 ],
                 configs: vec![],
                 expected_files: vec![],
+                ue4ss_requirement: Some(">=3.0.0, <4.0.0".into()),
             },
             ModEntry {
                 id: "swap-reload".into(),
@@ -282,6 +284,7 @@ pub fn seed_dev_sandbox(
                 }],
                 configs: vec![],
                 expected_files: vec![],
+                ue4ss_requirement: Some(">=3.0.0".into()),
             },
             ModEntry {
                 id: "armor-plates".into(),
@@ -308,6 +311,7 @@ pub fn seed_dev_sandbox(
                     sha256: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
                         .into(),
                 }],
+                ue4ss_requirement: None,
             },
             ModEntry {
                 id: "drugs-plus".into(),
@@ -330,6 +334,7 @@ pub fn seed_dev_sandbox(
                 }],
                 configs: vec![],
                 expected_files: vec![],
+                ue4ss_requirement: None,
             },
             ModEntry {
                 id: "hunger-and-thirst".into(),
@@ -360,6 +365,7 @@ pub fn seed_dev_sandbox(
                     rel_path: ht_pak_rel.into(),
                     sha256: ht_pak_sha.clone(),
                 }],
+                ue4ss_requirement: None,
             },
         ],
     };

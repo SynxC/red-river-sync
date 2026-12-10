@@ -25,6 +25,7 @@ fn clean_sync_report() -> SyncReport {
         config_drifts: Vec::new(),
         merge_required: false,
         build_mismatch: None,
+        ue4ss_compatibility: Default::default(),
         is_clean: true,
     }
 }
@@ -247,6 +248,7 @@ fn preflight_aggregates_all_warning_categories() {
             installed_build_id: None,
             tested_build_id: "16500000".to_string(),
         }),
+        ue4ss_compatibility: Default::default(),
         is_clean: false,
     };
 

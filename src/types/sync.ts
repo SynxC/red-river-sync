@@ -83,6 +83,31 @@ export interface BuildMismatch {
   tested_build_id: string;
 }
 
+export type Ue4ssCompatibilityStatus =
+  | { status: "compatible" }
+  | {
+      status: "incompatible";
+      requirement: string;
+      pinned_ue4ss: string;
+    }
+  | { status: "undeclared" }
+  | { status: "unknown_version" }
+  | { status: "invalid_requirement" };
+
+export interface ModUe4ssCompatibility {
+  mod_id: string;
+  mod_name: string;
+  requirement?: string;
+  compatibility: Ue4ssCompatibilityStatus;
+}
+
+export interface Ue4ssCompatibilityReport {
+  pinned_ue4ss_version: string;
+  entries: ModUe4ssCompatibility[];
+  has_incompatible: boolean;
+  has_warnings: boolean;
+}
+
 export interface SyncReport {
   pack_name: string;
   pack_version: string;
@@ -93,6 +118,7 @@ export interface SyncReport {
   config_drifts: ConfigDrift[];
   merge_required: boolean;
   build_mismatch: BuildMismatch | null;
+  ue4ss_compatibility: Ue4ssCompatibilityReport;
   is_clean: boolean;
 }
 

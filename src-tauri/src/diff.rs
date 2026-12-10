@@ -9,6 +9,7 @@ use crate::ledger::{normalize_rel_path, DeploymentLedger};
 use crate::manifest::{validate_safe_rel_path, SquadPackManifest};
 use crate::platform::GameInstall;
 use crate::staging::{sha256_file, StagingError};
+use crate::ue4ss_compat::{evaluate_ue4ss_compatibility, Ue4ssCompatibilityReport};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalSyncState {
@@ -71,6 +72,8 @@ pub struct SyncReport {
     pub config_drifts: Vec<ConfigDrift>,
     pub merge_required: bool,
     pub build_mismatch: Option<BuildMismatch>,
+    #[serde(default)]
+    pub ue4ss_compatibility: Ue4ssCompatibilityReport,
     pub is_clean: bool,
 }
 
@@ -185,13 +188,16 @@ pub fn compute_sync_report(
         None
     };
 
+    let ue4ss_compatibility = evaluate_ue4ss_compatibility(manifest);
+
     let vanilla_mode = ledger.vanilla_mode;
     let is_clean = !vanilla_mode
         && missing_mods.is_empty()
         && outdated_mods.is_empty()
         && config_drifts.is_empty()
         && !merge_required
-        && build_mismatch.is_none();
+        && build_mismatch.is_none()
+        && !ue4ss_compatibility.has_incompatible;
 
     SyncReport {
         pack_name: manifest.pack_name.clone(),
@@ -203,6 +209,7 @@ pub fn compute_sync_report(
         config_drifts,
         merge_required,
         build_mismatch,
+        ue4ss_compatibility,
         is_clean,
     }
 }

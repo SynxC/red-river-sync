@@ -24,6 +24,7 @@ import { getEligibleUpdateQueueMods, getQueueProgress } from "../lib/updateQueue
 import { useAppStore } from "../store/useAppStore";
 import type { LaunchWarningKind } from "../types";
 import { ModUpdateProgressBar } from "./ModUpdateProgressBar";
+import { Ue4ssCompatibilityAlert } from "./Ue4ssCompatibilityAlert";
 import { UpdateQueuePanel } from "./UpdateQueuePanel";
 
 const WARNING_KIND_LABEL: Record<LaunchWarningKind, string> = {
@@ -32,6 +33,7 @@ const WARNING_KIND_LABEL: Record<LaunchWarningKind, string> = {
   config_drift: "Config Drift",
   merge_required: "Stale Merge",
   build_mismatch: "Build Mismatch",
+  ue4ss_incompatible: "UE4SS Compatibility",
 };
 
 export function SyncView() {
@@ -109,6 +111,8 @@ export function SyncView() {
   const needsModCount = attentionMods.length;
   const mergeRequired = syncReport?.merge_required ?? false;
   const buildMismatch = syncReport?.build_mismatch ?? null;
+  const ue4ssCompatibility = syncReport?.ue4ss_compatibility ?? null;
+  const hasUe4ssConflict = ue4ssCompatibility?.has_incompatible ?? false;
   const isClean = syncReport?.is_clean ?? false;
 
   const statusTone = vanillaMode
@@ -131,9 +135,11 @@ export function SyncView() {
             ? `${configDrifts.length} synced config${configDrifts.length === 1 ? "" : "s"} need an update.`
             : mergeRequired
               ? "Mods synced — one quick merge left."
-              : buildMismatch
-                ? "Steam game build differs from Squad Pack."
-                : "Ready to sync.";
+              : hasUe4ssConflict
+                ? "UE4SS compatibility conflict detected."
+                : buildMismatch
+                  ? "Steam game build differs from Squad Pack."
+                  : "Ready to sync.";
 
   const heroDescription = vanillaMode
     ? "All managed files are safely tucked in your Staging Area. Toggle Vanilla off in the header to restore your Squad Pack."
@@ -147,7 +153,9 @@ export function SyncView() {
             ? "Apply the latest curator-tuned Synced Configs (always_sync backs up local files before overwriting)."
             : mergeRequired
               ? "Active Merge Inputs changed since the last merge. Run IRR Mod Merger to refresh pakchunk999-irrmm_P."
-              : "Review the Steam build notice below before launching co-op.";
+              : hasUe4ssConflict
+                ? "One or more enabled Mod Entries declare a UE4SS Requirement that excludes the pinned UE4SS version."
+                : "Review the Steam build notice below before launching co-op.";
 
   const handleLaunchClick = () => {
     void requestLaunchGame();
@@ -432,6 +440,11 @@ export function SyncView() {
             </button>
           )}
         </section>
+      )}
+
+      {/* UE4SS Compatibility Alert */}
+      {!vanillaMode && (
+        <Ue4ssCompatibilityAlert report={ue4ssCompatibility} mode="sync" />
       )}
 
       {/* Steam Build Mismatch Alert */}

@@ -10,10 +10,13 @@ import {
 import {
   getModDownloadUrl,
   getModTypeTags,
+  modDependsOnUe4ss,
   type ModTypeTag,
 } from "../lib/modHelpers";
 import { useAppStore } from "../store/useAppStore";
+import type { ModUe4ssCompatibility } from "../types";
 import { ModUpdateProgressBar } from "./ModUpdateProgressBar";
+import { Ue4ssRequirementPill } from "./Ue4ssCompatibilityAlert";
 
 type ModFilter = "ALL" | "ATTENTION" | ModTypeTag;
 
@@ -42,6 +45,16 @@ export function ModsView() {
   );
   const syncedIds = useMemo(
     () => new Set(syncReport?.synced_mod_ids ?? []),
+    [syncReport],
+  );
+  const ue4ssCompatByModId = useMemo(
+    () =>
+      new Map<string, ModUe4ssCompatibility>(
+        syncReport?.ue4ss_compatibility?.entries.map((entry) => [
+          entry.mod_id,
+          entry,
+        ]) ?? [],
+      ),
     [syncReport],
   );
 
@@ -205,6 +218,16 @@ export function ModsView() {
                             {tag}
                           </span>
                         ))}
+                        {modDependsOnUe4ss(mod) && (
+                          <Ue4ssRequirementPill
+                            mod={mod}
+                            compat={ue4ssCompatByModId.get(mod.id)}
+                            pinnedUe4ssVersion={
+                              syncReport?.ue4ss_compatibility
+                                .pinned_ue4ss_version
+                            }
+                          />
+                        )}
                         {mod.configs.map((cfg) => (
                           <span
                             key={cfg.target_rel_path}

@@ -53,6 +53,7 @@ fn sample_mod(id: &str, version: &str, hash_char: char, enabled: bool, requires_
         install_rules: vec![],
         configs: vec![],
         expected_files: vec![],
+        ue4ss_requirement: None,
     }
 }
 

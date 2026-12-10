@@ -16,6 +16,16 @@ export function getModTypeTags(mod: ModEntry): ModTypeTag[] {
   return Array.from(tags);
 }
 
+export function modDependsOnUe4ss(mod: ModEntry): boolean {
+  return mod.install_rules.some(
+    (rule) => rule.to === "ue4ss_mods" || rule.to === "logic_mods",
+  );
+}
+
+export function formatUe4ssRequirement(requirement: string): string {
+  return requirement.replace(/>=/g, "≥").replace(/<=/g, "≤");
+}
+
 export function getModDownloadUrl(mod: ModEntry): string {
   if (mod.source.type === "nexus") {
     return nexusFilePageUrl(

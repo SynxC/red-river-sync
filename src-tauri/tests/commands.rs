@@ -62,6 +62,7 @@ fn build_sync_snapshot_computes_merge_fingerprint_and_diff_report() {
             }],
             configs: vec![],
             expected_files: vec![],
+            ue4ss_requirement: None,
         }],
     };
 

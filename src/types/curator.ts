@@ -1,4 +1,5 @@
 import type { NexusRateLimits } from "./nexus";
+import type { Ue4ssCompatibilityReport } from "./sync";
 
 export type ModUpdateStatus =
   | "up_to_date"
@@ -51,4 +52,5 @@ export interface ExportSquadPackReport {
   exported_configs: ExportedConfigFile[];
   missing_local_configs: string[];
   fingerprinted_mods?: number;
+  ue4ss_compatibility?: Ue4ssCompatibilityReport;
 }

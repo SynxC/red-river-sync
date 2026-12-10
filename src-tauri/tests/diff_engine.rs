@@ -73,6 +73,7 @@ fn sample_manifest() -> SquadPackManifest {
                     sha256: HASH_CFG_ALWAYS.to_string(),
                 }],
                 expected_files: vec![],
+                ue4ss_requirement: None,
             },
             ModEntry {
                 id: "squad-hud".to_string(),
@@ -98,6 +99,7 @@ fn sample_manifest() -> SquadPackManifest {
                     sha256: HASH_CFG_SEED.to_string(),
                 }],
                 expected_files: vec![],
+                ue4ss_requirement: None,
             },
             ModEntry {
                 id: "disabled-optional".to_string(),
@@ -114,6 +116,7 @@ fn sample_manifest() -> SquadPackManifest {
                 install_rules: vec![],
                 configs: vec![],
                 expected_files: vec![],
+                ue4ss_requirement: None,
             },
         ],
     }

@@ -65,6 +65,7 @@ export interface ModEntry {
   install_rules: InstallRule[];
   configs: SyncedConfig[];
   expected_files?: ExpectedFile[];
+  ue4ss_requirement?: string;
 }
 
 export interface SquadPackManifest {

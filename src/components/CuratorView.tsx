@@ -14,6 +14,7 @@ import {
 
 import { useAppStore } from "../store/useAppStore";
 import type { ModUpdateStatus } from "../types";
+import { Ue4ssCompatibilityAlert } from "./Ue4ssCompatibilityAlert";
 
 const STATUS_META: Record<
   ModUpdateStatus,
@@ -39,6 +40,7 @@ const STATUS_META: Record<
 
 export function CuratorView() {
   const manifest = useAppStore((s) => s.manifest);
+  const syncReport = useAppStore((s) => s.syncReport);
   const gameInstall = useAppStore((s) => s.gameInstall);
   const settings = useAppStore((s) => s.settings);
   const nexusValidation = useAppStore((s) => s.nexusValidation);
@@ -383,6 +385,14 @@ export function CuratorView() {
             </span>
           </button>
         </div>
+
+        <Ue4ssCompatibilityAlert
+          report={
+            lastExportReport?.ue4ss_compatibility ??
+            syncReport?.ue4ss_compatibility
+          }
+          mode="curator"
+        />
 
         <div className="space-y-3">
           <div className="space-y-1.5">

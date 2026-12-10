@@ -56,6 +56,7 @@ fn nexus_pak_mod(id: &str, name: &str, load_order: u32, mod_id: u64, file_id: u6
         }],
         configs: vec![],
         expected_files: vec![],
+        ue4ss_requirement: None,
     }
 }
 

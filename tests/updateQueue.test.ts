@@ -77,6 +77,12 @@ function makeReport(missingIds: string[], outdatedIds: string[]): SyncReport {
     config_drifts: [],
     merge_required: false,
     build_mismatch: null,
+    ue4ss_compatibility: {
+      pinned_ue4ss_version: "3.0.1",
+      entries: [],
+      has_incompatible: false,
+      has_warnings: false,
+    },
     is_clean: false,
   };
 }
