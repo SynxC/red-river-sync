@@ -75,10 +75,17 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
+function hasNewUnmanagedFiles(prev: string[], next: string[]): boolean {
+  if (next.length === 0) return false;
+  const prevSet = new Set(prev.map((p) => p.toLowerCase()));
+  return next.some((p) => !prevSet.has(p.toLowerCase()));
+}
+
 async function fetchPostSyncState(
   manifest: SquadPackManifest,
   vanillaMode: boolean,
-  fallbackUnmanaged: string[],
+  prevUnmanaged: string[],
+  prevDismissed: boolean,
   fallbackModsTxt: ModsTxtSnapshot | null,
 ) {
   const [existingScan, modsTxt] = await Promise.all([
@@ -89,10 +96,13 @@ async function fetchPostSyncState(
   ]);
   const unmanagedFiles = existingScan
     ? existingScan.remaining_unmanaged_files
-    : await tauriApi.scanUnmanagedFiles().catch(() => fallbackUnmanaged);
+    : await tauriApi.scanUnmanagedFiles().catch(() => prevUnmanaged);
   return {
     detectedExistingMods: existingScan?.detected_mods ?? [],
     unmanagedFiles,
+    quarantineDismissed: hasNewUnmanagedFiles(prevUnmanaged, unmanagedFiles)
+      ? false
+      : prevDismissed,
     modsTxt,
   };
 }
@@ -430,6 +440,7 @@ export const useAppStore = create<AppState>((set, get) => {
         snapshot.manifest,
         snapshot.report.vanilla_mode,
         get().unmanagedFiles,
+        get().quarantineDismissed,
         get().modsTxt,
       );
       await ensureMinDuration(startedAt);
@@ -470,6 +481,7 @@ export const useAppStore = create<AppState>((set, get) => {
           snapshot.manifest,
           snapshot.report.vanilla_mode,
           [],
+          false,
           get().modsTxt,
         ),
         tauriApi.getDirectoryStatus().catch(() => get().directoryStatus),
@@ -481,7 +493,6 @@ export const useAppStore = create<AppState>((set, get) => {
         installedMods: snapshot.installed_mods,
         expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
         vanillaMode: snapshot.report.vanilla_mode,
-        quarantineDismissed: false,
         directoryStatus,
         ...postSync,
       });
@@ -507,6 +518,7 @@ export const useAppStore = create<AppState>((set, get) => {
         manifest,
         snapshot.report.vanilla_mode,
         get().unmanagedFiles,
+        get().quarantineDismissed,
         get().modsTxt,
       );
       set({
@@ -681,14 +693,48 @@ export const useAppStore = create<AppState>((set, get) => {
   scanExistingMods: async () => {
     const manifest = get().manifest;
     if (!manifest || !isTauriRuntime() || get().vanillaMode) return;
+    const startedAt = Date.now();
     set({ scanningExistingMods: true });
     try {
-      const report = await tauriApi.scanExistingMods(manifest);
+      const [report, modsTxt, directoryStatus] = await Promise.all([
+        tauriApi.scanExistingMods(manifest),
+        tauriApi.readModsTxt().catch(() => get().modsTxt),
+        tauriApi.getDirectoryStatus().catch(() => get().directoryStatus),
+      ]);
+      await ensureMinDuration(startedAt);
       set({
         detectedExistingMods: report.detected_mods,
         unmanagedFiles: report.remaining_unmanaged_files,
+        quarantineDismissed: false,
+        modsTxt,
+        directoryStatus,
       });
+
+      const detectedCount = report.detected_mods.length;
+      const unmanagedCount = report.remaining_unmanaged_files.length;
+      if (detectedCount > 0 && unmanagedCount > 0) {
+        get().pushToast(
+          "info",
+          `Detected ${detectedCount} Squad Pack mod${detectedCount === 1 ? "" : "s"} and ${unmanagedCount} unmanaged file${unmanagedCount === 1 ? "" : "s"}.`,
+        );
+      } else if (detectedCount > 0) {
+        get().pushToast(
+          "success",
+          `Detected ${detectedCount} existing Squad Pack mod${detectedCount === 1 ? "" : "s"} ready to adopt.`,
+        );
+      } else if (unmanagedCount > 0) {
+        get().pushToast(
+          "info",
+          `No Squad Pack mods matched, but ${unmanagedCount} unmanaged file${unmanagedCount === 1 ? "" : "s"} found in your game folder.`,
+        );
+      } else {
+        get().pushToast(
+          "info",
+          "Scan complete — no unmanaged files or adoptable Squad Pack mods found.",
+        );
+      }
     } catch (err) {
+      await ensureMinDuration(startedAt);
       get().pushToast("error", errorMessage(err));
     } finally {
       set({ scanningExistingMods: false });

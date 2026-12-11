@@ -85,9 +85,12 @@ export interface NxmRegistrationResult {
   status: NxmProtocolStatus;
 }
 
+export type Ue4ssModSource = "mods_txt" | "enabled_txt" | "folder_only";
+
 export interface ModsTxtEntry {
   name: string;
   enabled: boolean;
+  source?: Ue4ssModSource;
 }
 
 export interface ModsTxtSnapshot {

@@ -879,6 +879,17 @@ fn score_name_match(candidate_name: &str, tokens: &ModTokens) -> u32 {
         return 50 + total_len as u32;
     }
 
+    // 4. Single significant word exact match (e.g. "IRR ShowMeTheKeys" or "FreeLook Mod"
+    //    -> significant_words = ["showmethekeys"] matching folder "ShowMeTheKeys").
+    if tokens.significant_words.len() == 1 {
+        let word = &tokens.significant_words[0];
+        if word.len() >= 4
+            && (compact_candidate == *word || singular_candidate == singularize_word(word))
+        {
+            return 85 + word.len() as u32;
+        }
+    }
+
     0
 }
 

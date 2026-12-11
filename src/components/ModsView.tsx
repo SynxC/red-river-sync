@@ -14,11 +14,43 @@ import {
   type ModTypeTag,
 } from "../lib/modHelpers";
 import { useAppStore } from "../store/useAppStore";
-import type { ModUe4ssCompatibility } from "../types";
+import type { ModUe4ssCompatibility, ModsTxtEntry, Ue4ssModSource } from "../types";
 import { ModUpdateProgressBar } from "./ModUpdateProgressBar";
 import { Ue4ssRequirementPill } from "./Ue4ssCompatibilityAlert";
 
 type ModFilter = "ALL" | "ATTENTION" | ModTypeTag;
+
+function getUe4ssModDisplay(entry: ModsTxtEntry): {
+  source: Ue4ssModSource;
+  badgeLabel: string | null;
+  badgeClass: string;
+  statusLabel: string;
+} {
+  const source: Ue4ssModSource = entry.source ?? "mods_txt";
+  switch (source) {
+    case "enabled_txt":
+      return {
+        source,
+        badgeLabel: "enabled.txt",
+        badgeClass: "bg-sky-500/10 text-sky-300 font-mono-tech",
+        statusLabel: "enabled.txt · Active",
+      };
+    case "folder_only":
+      return {
+        source,
+        badgeLabel: "Folder only",
+        badgeClass: "bg-white/[0.05] text-zinc-400",
+        statusLabel: "Inactive",
+      };
+    case "mods_txt":
+      return {
+        source,
+        badgeLabel: null,
+        badgeClass: "",
+        statusLabel: entry.enabled ? "1 · Enabled" : "0 · Disabled",
+      };
+  }
+}
 
 export function ModsView() {
   const manifest = useAppStore((s) => s.manifest);
@@ -289,7 +321,7 @@ export function ModsView() {
           <div className="flex items-center gap-2">
             <FileText className="w-3.5 h-3.5 text-zinc-500" />
             <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-500">
-              UE4SS mods.txt Load Order ({modsTxt?.entries.length ?? 0})
+              UE4SS Mods &amp; mods.txt Load Order ({modsTxt?.entries.length ?? 0})
             </h2>
           </div>
           <button
@@ -314,19 +346,26 @@ export function ModsView() {
 
           {!modsTxt || modsTxt.entries.length === 0 ? (
             <div className="p-6 text-center text-xs text-zinc-500">
-              No entries found in{" "}
-              <span className="font-mono-tech text-zinc-400">mods.txt</span>{" "}
-              yet. Lua mods deployed to{" "}
+              No UE4SS mods found in{" "}
+              <span className="font-mono-tech text-zinc-400">mods.txt</span> or{" "}
               <span className="font-mono-tech text-zinc-400">
                 ue4ss/Mods/
               </span>{" "}
-              will appear here in exact load order.
+              yet. Lua mods enabled via{" "}
+              <span className="font-mono-tech text-zinc-400">mods.txt</span> or{" "}
+              <span className="font-mono-tech text-zinc-400">enabled.txt</span>{" "}
+              will appear here.
             </div>
           ) : (
             <div className="divide-y divide-white/[0.05]">
               {modsTxt.entries.map((entry, idx) => {
                 const isAnchor =
                   entry.name === "BPModLoaderMod" || entry.name === "Keybinds";
+                const display = getUe4ssModDisplay(entry);
+                const orderLabel =
+                  display.source === "mods_txt"
+                    ? String(idx + 1).padStart(2, "0")
+                    : "—";
                 return (
                   <div
                     key={`${entry.name}-${idx}`}
@@ -334,7 +373,7 @@ export function ModsView() {
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <span className="font-mono-tech text-[11px] text-zinc-600 w-6 text-right">
-                        {String(idx + 1).padStart(2, "0")}
+                        {orderLabel}
                       </span>
                       <span className="font-mono-tech text-zinc-200 truncate">
                         {entry.name}
@@ -342,6 +381,13 @@ export function ModsView() {
                       {isAnchor && (
                         <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400 text-[10px]">
                           UE4SS Core
+                        </span>
+                      )}
+                      {display.badgeLabel && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] ${display.badgeClass}`}
+                        >
+                          {display.badgeLabel}
                         </span>
                       )}
                     </div>
@@ -352,7 +398,7 @@ export function ModsView() {
                           : "bg-zinc-800 text-zinc-400"
                       }`}
                     >
-                      {entry.enabled ? "1 · Enabled" : "0 · Disabled"}
+                      {display.statusLabel}
                     </span>
                   </div>
                 );

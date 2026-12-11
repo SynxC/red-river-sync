@@ -537,3 +537,43 @@ fn heuristic_detects_singular_and_loose_content_paks_while_ignoring_vanilla_paks
         b"drugs-plus-bytes"
     );
 }
+
+#[test]
+fn detects_ue4ss_enabled_txt_mod_with_stop_word_prefixed_manifest_name() {
+    let tmp = tempdir().unwrap();
+    let install = create_mock_game_dir(tmp.path()).unwrap();
+
+    let smtk_dir = install.ue4ss_dir.join("Mods").join("ShowMeTheKeys");
+    fs::create_dir_all(smtk_dir.join("Scripts")).unwrap();
+    fs::write(smtk_dir.join("Scripts").join("main.lua"), b"-- lua").unwrap();
+    fs::write(smtk_dir.join("enabled.txt"), b"").unwrap();
+
+    // Manifest name has a stop-word prefix ("IRR ShowMeTheKeys") and root `.` install rule
+    let manifest = build_manifest(vec![mod_entry(
+        "irr-showmethekeys",
+        "IRR ShowMeTheKeys",
+        "1.0.0",
+        'a',
+        vec![InstallRule {
+            from: ".".into(),
+            to: InstallTarget::Ue4ssMods,
+            enable_in_mods_txt: Some(true),
+        }],
+        vec![],
+    )]);
+
+    let ledger = DeploymentLedger::default();
+    let scan = scan_existing_mods(&manifest, &install, &ledger).unwrap();
+
+    assert_eq!(scan.detected_mods.len(), 1);
+    assert_eq!(scan.detected_mods[0].mod_id, "irr-showmethekeys");
+    assert_eq!(scan.detected_mods[0].confidence, DetectionConfidence::Heuristic);
+    assert_eq!(
+        scan.detected_mods[0].matched_files,
+        vec![
+            "Binaries/Win64/ue4ss/Mods/ShowMeTheKeys/Scripts/main.lua",
+            "Binaries/Win64/ue4ss/Mods/ShowMeTheKeys/enabled.txt",
+        ]
+    );
+    assert!(scan.remaining_unmanaged_files.is_empty());
+}

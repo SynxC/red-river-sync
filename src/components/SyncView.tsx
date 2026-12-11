@@ -641,17 +641,12 @@ export function SyncView() {
             </div>
           </div>
 
-          <div className="rounded-xl bg-black/30 border border-white/[0.06] px-4 py-3 font-mono-tech text-[11px] text-zinc-300 space-y-1 max-h-36 overflow-y-auto">
-            {unmanagedFiles.slice(0, 8).map((file) => (
-              <div key={file} className="truncate">
+          <div className="rounded-xl bg-black/30 border border-white/[0.06] px-4 py-3 font-mono-tech text-[11px] text-zinc-300 space-y-1 max-h-40 overflow-y-auto">
+            {unmanagedFiles.map((file) => (
+              <div key={file} className="truncate" title={file}>
                 {file}
               </div>
             ))}
-            {unmanagedFiles.length > 8 && (
-              <div className="text-zinc-500">
-                +{unmanagedFiles.length - 8} more files
-              </div>
-            )}
           </div>
 
           <div className="flex items-center justify-end gap-2.5">

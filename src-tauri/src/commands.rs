@@ -36,7 +36,7 @@ use crate::merger::{
     compute_merge_fingerprint, default_dotnet_detector, default_merger_exe_fallback,
     default_merger_runner, run_irr_mod_merger, DotnetRuntimeStatus, MergeRunReport,
 };
-use crate::mods_txt::ModsTxt;
+use crate::mods_txt::{discover_ue4ss_mods, Ue4ssDiscoveredMod};
 use crate::nexus::{NexusClient, NexusUserValidation};
 use crate::nxm::NxmLink;
 use crate::nxm_registry::{
@@ -131,11 +131,7 @@ pub struct NxmRegistrationResult {
     pub status: NxmProtocolStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModsTxtEntry {
-    pub name: String,
-    pub enabled: bool,
-}
+pub type ModsTxtEntry = Ue4ssDiscoveredMod;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModsTxtSnapshot {
@@ -937,17 +933,10 @@ pub async fn run_merger(
 #[tauri::command]
 pub fn read_mods_txt(app: AppHandle) -> Result<ModsTxtSnapshot, String> {
     let ctx = load_command_context(&app)?;
-    let mods_txt_path = ctx.install.ue4ss_dir.join("Mods").join("mods.txt");
+    let ue4ss_mods_dir = ctx.install.ue4ss_dir.join("Mods");
+    let mods_txt_path = ue4ss_mods_dir.join("mods.txt");
 
-    let parsed = ModsTxt::load_or_default(&mods_txt_path).map_err(|err| err.to_string())?;
-    let entries = parsed
-        .entries()
-        .into_iter()
-        .map(|(name, enabled)| ModsTxtEntry {
-            name: name.to_string(),
-            enabled,
-        })
-        .collect();
+    let entries = discover_ue4ss_mods(&ue4ss_mods_dir).map_err(|err| err.to_string())?;
 
     Ok(ModsTxtSnapshot {
         path: mods_txt_path.to_string_lossy().into_owned(),
