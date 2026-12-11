@@ -389,6 +389,7 @@ pub fn seed_dev_sandbox(
             mod_id: "hunger-and-thirst".into(),
             sha256: ht_pak_sha,
             source_path: ht_source_rel,
+            shared: false,
         },
     );
     ledger.record_mod("hunger-and-thirst", "1.3.1", ht_archive_sha);

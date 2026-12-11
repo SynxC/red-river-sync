@@ -4,7 +4,7 @@ use std::fs;
 use red_river_sync_lib::deploy::ConfigPolicy;
 use red_river_sync_lib::diff::{
     compute_sync_report, diff_against_game_install, BuildMismatch, ConfigDriftReason,
-    LocalSyncState,
+    LocalSyncState, Ue4ssStatus,
 };
 use red_river_sync_lib::ledger::{DeployedFile, DeploymentLedger};
 use red_river_sync_lib::manifest::{
@@ -16,6 +16,7 @@ use red_river_sync_lib::staging::sha256_file;
 use tempfile::TempDir;
 
 const HASH_UE4SS: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const HASH_UE4SS_OLD: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const HASH_MOD_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HASH_MOD_A_OLD: &str = "9999999999999999999999999999999999999999999999999999999999999999";
 const HASH_MOD_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -125,6 +126,7 @@ fn sample_manifest() -> SquadPackManifest {
 fn clean_ledger() -> DeploymentLedger {
     let mut ledger = DeploymentLedger::default();
     ledger.merge_fingerprint = Some("fp-v1".to_string());
+    ledger.record_mod("ue4ss", "3.0.1", HASH_UE4SS);
     ledger.record_mod("tactical-ai", "1.4.2", HASH_MOD_A);
     ledger.record_mod("squad-hud", "0.9.0", HASH_MOD_B);
     ledger
@@ -170,6 +172,13 @@ fn table_driven_diff_states() {
                 assert!(r.config_drifts.is_empty());
                 assert!(!r.merge_required);
                 assert_eq!(r.build_mismatch, None);
+                assert_eq!(
+                    r.ue4ss_status,
+                    Ue4ssStatus::Synced {
+                        version: "3.0.1".to_string(),
+                        sha256: HASH_UE4SS.to_string(),
+                    }
+                );
             },
         },
         Case {
@@ -330,6 +339,61 @@ fn table_driven_diff_states() {
             assert_report: |r| {
                 assert!(!r.is_clean);
                 assert!(r.vanilla_mode);
+            },
+        },
+        Case {
+            name: "UE4SS missing from ledger.mods marks report not clean",
+            setup: |_, ledger, _| {
+                ledger.mods.remove("ue4ss");
+            },
+            expected_fp: Some("fp-v1"),
+            assert_report: |r| {
+                assert!(!r.is_clean);
+                assert_eq!(
+                    r.ue4ss_status,
+                    Ue4ssStatus::Missing {
+                        expected_version: "3.0.1".to_string(),
+                        expected_sha256: HASH_UE4SS.to_string(),
+                    }
+                );
+            },
+        },
+        Case {
+            name: "UE4SS outdated by version marks report not clean",
+            setup: |_, ledger, _| {
+                ledger.record_mod("ue4ss", "2.5.2", HASH_UE4SS_OLD);
+            },
+            expected_fp: Some("fp-v1"),
+            assert_report: |r| {
+                assert!(!r.is_clean);
+                assert_eq!(
+                    r.ue4ss_status,
+                    Ue4ssStatus::Outdated {
+                        installed_version: "2.5.2".to_string(),
+                        expected_version: "3.0.1".to_string(),
+                        installed_sha256: HASH_UE4SS_OLD.to_string(),
+                        expected_sha256: HASH_UE4SS.to_string(),
+                    }
+                );
+            },
+        },
+        Case {
+            name: "UE4SS outdated by sha256 mismatch on same version marks report not clean",
+            setup: |_, ledger, _| {
+                ledger.record_mod("ue4ss", "3.0.1", HASH_UE4SS_OLD);
+            },
+            expected_fp: Some("fp-v1"),
+            assert_report: |r| {
+                assert!(!r.is_clean);
+                assert_eq!(
+                    r.ue4ss_status,
+                    Ue4ssStatus::Outdated {
+                        installed_version: "3.0.1".to_string(),
+                        expected_version: "3.0.1".to_string(),
+                        installed_sha256: HASH_UE4SS_OLD.to_string(),
+                        expected_sha256: HASH_UE4SS.to_string(),
+                    }
+                );
             },
         },
     ];

@@ -162,6 +162,11 @@ fn watcher_ignores_temp_and_unmatched_files_and_ingests_three_mods_out_of_order(
         nexus_pak_mod("mod-c", "Mod C", 30, 103, 3, sha_c, "paks"),
     ]);
 
+    // Pre-seed UE4SS in the ledger so SyncReport cleanliness reflects the 3 queued mods.
+    let mut initial_ledger = DeploymentLedger::default();
+    initial_ledger.record_mod("ue4ss", &manifest.ue4ss.version, &manifest.ue4ss.sha256);
+    initial_ledger.save_atomic(&layout.ledger_path()).unwrap();
+
     let events: Arc<Mutex<Vec<DownloadsWatcherEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let progress_events: Arc<Mutex<Vec<ModUpdateProgress>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -226,7 +231,7 @@ fn watcher_ignores_temp_and_unmatched_files_and_ingests_three_mods_out_of_order(
 
     // Verify Deployment Ledger and SyncReport are completely clean.
     let ledger = DeploymentLedger::load(&layout.ledger_path()).unwrap();
-    assert_eq!(ledger.mods.len(), 3);
+    assert_eq!(ledger.mods.len(), 4);
     assert!(install.mods_dir.join("ModA_P.pak").is_file());
     assert!(install.mods_dir.join("ModB_P.pak").is_file());
     assert!(install.mods_dir.join("ModC_P.pak").is_file());

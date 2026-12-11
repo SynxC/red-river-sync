@@ -55,6 +55,9 @@ use crate::quarantine::{
     QuarantineReport,
 };
 use crate::settings::AppSettings;
+use crate::ue4ss_sync::{
+    ensure_ue4ss_sync_allowed, sync_ue4ss as run_sync_ue4ss, Ue4ssSyncResult,
+};
 use crate::vanilla::{disable_vanilla_mode, enable_vanilla_mode, VanillaReport};
 
 #[derive(Debug, Default)]
@@ -602,6 +605,62 @@ pub async fn sync_configs(
         skipped_paths,
         report,
     })
+}
+
+#[tauri::command]
+pub async fn sync_ue4ss(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+) -> Result<Ue4ssSyncResult, String> {
+    let ctx = load_command_context(&app)?;
+
+    // Refuse immediately on U3 compatibility conflicts or Vanilla Mode before
+    // fetching settings_override or starting any network request.
+    let initial_ledger =
+        DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+    ensure_ue4ss_sync_allowed(&manifest, &initial_ledger).map_err(|err| err.to_string())?;
+
+    let settings_override_bytes = if let Some(ref repo_path) = manifest.ue4ss.settings_override {
+        let repo_url = ctx
+            .settings
+            .squad_pack_url
+            .clone()
+            .filter(|u| !u.trim().is_empty())
+            .ok_or_else(|| {
+                "Squad Pack GitHub URL is not configured in Settings (needed to fetch ue4ss.settings_override)."
+                    .to_string()
+            })?;
+        let is_dev_sandbox_pack = !cfg!(windows) && repo_url.trim() == DEV_SANDBOX_PACK_URL;
+        let bytes = if is_dev_sandbox_pack {
+            let norm_repo = normalize_rel_path(repo_path);
+            let local_path = dev_sandbox_pack_dir().join(&norm_repo);
+            fs::read(&local_path).map_err(|err| {
+                format!("failed to read sandbox UE4SS settings override '{norm_repo}': {err}")
+            })?
+        } else {
+            let fetcher = GitHubFetcher::new(&repo_url, ctx.settings.github_pat.clone())
+                .map_err(|err| err.to_string())?;
+            fetcher
+                .fetch_raw_file(repo_path)
+                .await
+                .map_err(|err| err.to_string())?
+        };
+        Some(bytes)
+    } else {
+        None
+    };
+
+    let transport = ReqwestDownloadTransport::new().map_err(|err| err.to_string())?;
+    run_sync_ue4ss(
+        &manifest,
+        &ctx.install,
+        &ctx.layout,
+        &transport,
+        settings_override_bytes.as_deref(),
+        Arc::new(app),
+    )
+    .await
+    .map_err(|err| err.to_string())
 }
 
 #[tauri::command]

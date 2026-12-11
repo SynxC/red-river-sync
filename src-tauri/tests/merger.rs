@@ -372,6 +372,7 @@ fn run_irr_mod_merger_executes_mock_runner_verifies_outputs_updates_ledger_and_s
     let manifest = sample_manifest(true, vec![merge_mod.clone()]);
 
     let mut ledger = DeploymentLedger::default();
+    ledger.record_mod("ue4ss", &manifest.ue4ss.version, &manifest.ue4ss.sha256);
     ledger.record_mod(&merge_mod.id, &merge_mod.version, &merge_mod.sha256);
 
     let expected_fp = compute_merge_fingerprint(&manifest).unwrap();

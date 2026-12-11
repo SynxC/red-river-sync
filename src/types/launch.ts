@@ -4,6 +4,8 @@ export type LaunchWarningKind =
   | "config_drift"
   | "merge_required"
   | "build_mismatch"
+  | "ue4ss_missing"
+  | "ue4ss_outdated"
   | "ue4ss_incompatible";
 
 export interface LaunchWarning {

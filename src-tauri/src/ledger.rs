@@ -9,6 +9,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const LEDGER_SCHEMA_VERSION: u32 = 1;
+/// Owner ID used for shared files (such as `ue4ss/Mods/mods.txt`) that belong to
+/// multiple mods and must never be deleted by single-mod cleanup or uninstall.
+pub const SHARED_MOD_ID: &str = "shared";
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 static LEDGER_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static LEDGER_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -41,6 +48,11 @@ pub struct DeployedFile {
     /// the staged source file for Vanilla Mode restoration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
+    /// True for shared files (such as `ue4ss/Mods/mods.txt`) that single-mod
+    /// cleanup or uninstall must never delete, while Vanilla Mode still removes
+    /// and restores them cleanly.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared: bool,
 }
 
 impl DeployedFile {
@@ -49,7 +61,22 @@ impl DeployedFile {
             mod_id: mod_id.into(),
             sha256: sha256.into(),
             source_path: None,
+            shared: false,
         }
+    }
+
+    pub fn new_shared(sha256: impl Into<String>) -> Self {
+        Self {
+            mod_id: SHARED_MOD_ID.to_string(),
+            sha256: sha256.into(),
+            source_path: None,
+            shared: true,
+        }
+    }
+
+    /// Returns `true` when this file is exclusively owned by `mod_id` (not shared).
+    pub fn is_owned_by(&self, mod_id: &str) -> bool {
+        !self.shared && self.mod_id == mod_id
     }
 }
 
@@ -133,7 +160,7 @@ impl DeploymentLedger {
     }
 
     pub fn remove_files_for_mod(&mut self, mod_id: &str) {
-        self.files.retain(|_, entry| entry.mod_id != mod_id);
+        self.files.retain(|_, entry| !entry.is_owned_by(mod_id));
     }
 
     pub fn save_atomic(&self, path: &Path) -> Result<(), LedgerError> {

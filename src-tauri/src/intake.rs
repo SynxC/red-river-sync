@@ -221,7 +221,7 @@ where
     let prior_mod_files: Vec<String> = ledger
         .files
         .iter()
-        .filter(|(_, entry)| entry.mod_id == mod_entry.id)
+        .filter(|(_, entry)| entry.is_owned_by(&mod_entry.id))
         .map(|(rel_path, _)| rel_path.clone())
         .collect();
 

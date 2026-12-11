@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use red_river_sync_lib::deploy::ConfigPolicy;
 use red_river_sync_lib::diff::{
     BuildMismatch, ConfigDrift, ConfigDriftReason, MissingMod, OutdatedMod, SyncReport,
+    Ue4ssStatus,
 };
 use red_river_sync_lib::launch::{
     evaluate_launch_preflight, incursion_red_river_launch_url, launch_game_with_platform,
@@ -25,6 +26,10 @@ fn clean_sync_report() -> SyncReport {
         config_drifts: Vec::new(),
         merge_required: false,
         build_mismatch: None,
+        ue4ss_status: Ue4ssStatus::Synced {
+            version: "3.0.1".to_string(),
+            sha256: "1".repeat(64),
+        },
         ue4ss_compatibility: Default::default(),
         is_clean: true,
     }
@@ -248,6 +253,10 @@ fn preflight_aggregates_all_warning_categories() {
             installed_build_id: None,
             tested_build_id: "16500000".to_string(),
         }),
+        ue4ss_status: Ue4ssStatus::Synced {
+            version: "3.0.1".to_string(),
+            sha256: "1".repeat(64),
+        },
         ue4ss_compatibility: Default::default(),
         is_clean: false,
     };
@@ -265,6 +274,38 @@ fn preflight_aggregates_all_warning_categories() {
             LaunchWarningKind::BuildMismatch,
         ]
     );
+}
+
+#[test]
+fn preflight_warns_when_ue4ss_is_missing_or_outdated() {
+    let mut missing_sync = clean_sync_report();
+    missing_sync.is_clean = false;
+    missing_sync.ue4ss_status = Ue4ssStatus::Missing {
+        expected_version: "3.0.1".to_string(),
+        expected_sha256: "a".repeat(64),
+    };
+
+    let missing_report = evaluate_launch_preflight(Some(&missing_sync), false);
+    assert!(!missing_report.can_launch_cleanly);
+    assert_eq!(missing_report.warnings.len(), 1);
+    assert_eq!(missing_report.warnings[0].kind, LaunchWarningKind::Ue4ssMissing);
+    assert!(missing_report.warnings[0].detail.contains("3.0.1"));
+
+    let mut outdated_sync = clean_sync_report();
+    outdated_sync.is_clean = false;
+    outdated_sync.ue4ss_status = Ue4ssStatus::Outdated {
+        installed_version: "2.5.2".to_string(),
+        expected_version: "3.0.1".to_string(),
+        installed_sha256: "b".repeat(64),
+        expected_sha256: "a".repeat(64),
+    };
+
+    let outdated_report = evaluate_launch_preflight(Some(&outdated_sync), false);
+    assert!(!outdated_report.can_launch_cleanly);
+    assert_eq!(outdated_report.warnings.len(), 1);
+    assert_eq!(outdated_report.warnings[0].kind, LaunchWarningKind::Ue4ssOutdated);
+    assert!(outdated_report.warnings[0].detail.contains("2.5.2"));
+    assert!(outdated_report.warnings[0].detail.contains("3.0.1"));
 }
 
 #[test]

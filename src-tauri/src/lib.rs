@@ -21,6 +21,7 @@ pub mod quarantine;
 pub mod settings;
 pub mod staging;
 pub mod ue4ss_compat;
+pub mod ue4ss_sync;
 pub mod vanilla;
 
 use tauri::{Emitter, Manager};
@@ -155,6 +156,7 @@ pub fn run() {
             commands::seed_dev_sandbox,
             commands::compute_sync_diff,
             commands::sync_configs,
+            commands::sync_ue4ss,
             commands::get_default_downloads_dir,
             commands::start_downloads_watcher,
             commands::untrack_downloads_watcher_mod,

@@ -108,6 +108,33 @@ export interface Ue4ssCompatibilityReport {
   has_warnings: boolean;
 }
 
+export type Ue4ssStatus =
+  | {
+      status: "missing";
+      expected_version: string;
+      expected_sha256: string;
+    }
+  | {
+      status: "outdated";
+      installed_version: string;
+      expected_version: string;
+      installed_sha256: string;
+      expected_sha256: string;
+    }
+  | {
+      status: "synced";
+      version: string;
+      sha256: string;
+    };
+
+export interface Ue4ssSyncResult {
+  version: string;
+  sha256: string;
+  staged_dir: string;
+  deployed_files: string[];
+  settings_override_applied: boolean;
+}
+
 export interface SyncReport {
   pack_name: string;
   pack_version: string;
@@ -118,6 +145,7 @@ export interface SyncReport {
   config_drifts: ConfigDrift[];
   merge_required: boolean;
   build_mismatch: BuildMismatch | null;
+  ue4ss_status: Ue4ssStatus;
   ue4ss_compatibility: Ue4ssCompatibilityReport;
   is_clean: boolean;
 }

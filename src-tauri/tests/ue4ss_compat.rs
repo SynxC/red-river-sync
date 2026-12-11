@@ -335,6 +335,11 @@ fn sync_report_and_launch_preflight_warn_on_incompatible_but_not_soft_warnings()
         )],
     );
     let mut ledger = DeploymentLedger::default();
+    ledger.record_mod(
+        "ue4ss",
+        &incompatible_manifest.ue4ss.version,
+        &incompatible_manifest.ue4ss.sha256,
+    );
     ledger.record_mod("swap-reload", "1.0.0", HASH_B);
     let local = LocalSyncState {
         steam_build_id: Some("16543210".to_string()),
@@ -371,6 +376,11 @@ fn sync_report_and_launch_preflight_warn_on_incompatible_but_not_soft_warnings()
                 None,
             ),
         ],
+    );
+    ledger.record_mod(
+        "ue4ss",
+        &soft_manifest.ue4ss.version,
+        &soft_manifest.ue4ss.sha256,
     );
     ledger.record_mod("logic-mod", "1.0.0", HASH_B);
 

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::diff::SyncReport;
+use crate::diff::{SyncReport, Ue4ssStatus};
 use crate::platform::{current_platform, GamePlatform, PlatformError, INCURSION_RED_RIVER_APP_ID};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -11,6 +11,8 @@ pub enum LaunchWarningKind {
     ConfigDrift,
     MergeRequired,
     BuildMismatch,
+    Ue4ssMissing,
+    Ue4ssOutdated,
     Ue4ssIncompatible,
 }
 
@@ -42,6 +44,15 @@ pub fn steam_launch_url(app_id: u32) -> String {
 
 pub fn incursion_red_river_launch_url() -> String {
     steam_launch_url(INCURSION_RED_RIVER_APP_ID)
+}
+
+fn format_version_label(version: &str) -> String {
+    let trimmed = version.trim();
+    if trimmed.starts_with('v') || trimmed.starts_with('V') {
+        trimmed.to_string()
+    } else {
+        format!("v{trimmed}")
+    }
 }
 
 fn summarize_names(names: &[String], max_shown: usize) -> String {
@@ -159,6 +170,37 @@ pub fn evaluate_launch_preflight(
                 mismatch.tested_build_id
             ),
         });
+    }
+
+    match &report.ue4ss_status {
+        Ue4ssStatus::Missing {
+            expected_version, ..
+        } => {
+            warnings.push(LaunchWarning {
+                kind: LaunchWarningKind::Ue4ssMissing,
+                title: "UE4SS not installed".to_string(),
+                detail: format!(
+                    "This Squad Pack requires UE4SS {}. Install UE4SS from Sync View before launching.",
+                    format_version_label(expected_version)
+                ),
+            });
+        }
+        Ue4ssStatus::Outdated {
+            installed_version,
+            expected_version,
+            ..
+        } => {
+            warnings.push(LaunchWarning {
+                kind: LaunchWarningKind::Ue4ssOutdated,
+                title: "UE4SS outdated".to_string(),
+                detail: format!(
+                    "Installed UE4SS is {}, while this Squad Pack pins {}. Update UE4SS from Sync View.",
+                    format_version_label(installed_version),
+                    format_version_label(expected_version)
+                ),
+            });
+        }
+        Ue4ssStatus::Synced { .. } => {}
     }
 
     if report.ue4ss_compatibility.has_incompatible {

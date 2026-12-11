@@ -34,6 +34,7 @@ import {
   type QuarantineReport,
   type SquadPackManifest,
   type SquadPackSyncSnapshot,
+  type Ue4ssSyncResult,
   type VanillaReport,
 } from "../types";
 
@@ -130,6 +131,10 @@ export const tauriApi = {
 
   syncConfigs(manifest: SquadPackManifest): Promise<ConfigSyncReport> {
     return invoke<ConfigSyncReport>("sync_configs", { manifest });
+  },
+
+  syncUe4ss(manifest: SquadPackManifest): Promise<Ue4ssSyncResult> {
+    return invoke<Ue4ssSyncResult>("sync_ue4ss", { manifest });
   },
 
   getDefaultDownloadsDir(): Promise<string | null> {

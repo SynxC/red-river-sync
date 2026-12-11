@@ -4,7 +4,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::deploy::ConfigPolicy;
+use crate::deploy::{ConfigPolicy, UE4SS_MOD_ID};
 use crate::ledger::{normalize_rel_path, DeploymentLedger};
 use crate::manifest::{validate_safe_rel_path, SquadPackManifest};
 use crate::platform::GameInstall;
@@ -61,6 +61,41 @@ pub struct BuildMismatch {
     pub tested_build_id: String,
 }
 
+/// Sync status of the UE4SS runtime compared against `manifest.ue4ss`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Ue4ssStatus {
+    Missing {
+        expected_version: String,
+        expected_sha256: String,
+    },
+    Outdated {
+        installed_version: String,
+        expected_version: String,
+        installed_sha256: String,
+        expected_sha256: String,
+    },
+    Synced {
+        version: String,
+        sha256: String,
+    },
+}
+
+impl Ue4ssStatus {
+    pub fn is_synced(&self) -> bool {
+        matches!(self, Ue4ssStatus::Synced { .. })
+    }
+}
+
+impl Default for Ue4ssStatus {
+    fn default() -> Self {
+        Self::Synced {
+            version: String::new(),
+            sha256: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncReport {
     pub pack_name: String,
@@ -72,6 +107,8 @@ pub struct SyncReport {
     pub config_drifts: Vec<ConfigDrift>,
     pub merge_required: bool,
     pub build_mismatch: Option<BuildMismatch>,
+    #[serde(default)]
+    pub ue4ss_status: Ue4ssStatus,
     #[serde(default)]
     pub ue4ss_compatibility: Ue4ssCompatibilityReport,
     pub is_clean: bool,
@@ -188,6 +225,30 @@ pub fn compute_sync_report(
         None
     };
 
+    let ue4ss_status = match ledger.mods.get(UE4SS_MOD_ID) {
+        Some(installed)
+            if installed.version == manifest.ue4ss.version
+                && installed
+                    .sha256
+                    .eq_ignore_ascii_case(&manifest.ue4ss.sha256) =>
+        {
+            Ue4ssStatus::Synced {
+                version: installed.version.clone(),
+                sha256: installed.sha256.clone(),
+            }
+        }
+        Some(installed) => Ue4ssStatus::Outdated {
+            installed_version: installed.version.clone(),
+            expected_version: manifest.ue4ss.version.clone(),
+            installed_sha256: installed.sha256.clone(),
+            expected_sha256: manifest.ue4ss.sha256.clone(),
+        },
+        None => Ue4ssStatus::Missing {
+            expected_version: manifest.ue4ss.version.clone(),
+            expected_sha256: manifest.ue4ss.sha256.clone(),
+        },
+    };
+
     let ue4ss_compatibility = evaluate_ue4ss_compatibility(manifest);
 
     let vanilla_mode = ledger.vanilla_mode;
@@ -197,6 +258,7 @@ pub fn compute_sync_report(
         && config_drifts.is_empty()
         && !merge_required
         && build_mismatch.is_none()
+        && ue4ss_status.is_synced()
         && !ue4ss_compatibility.has_incompatible;
 
     SyncReport {
@@ -209,6 +271,7 @@ pub fn compute_sync_report(
         config_drifts,
         merge_required,
         build_mismatch,
+        ue4ss_status,
         ue4ss_compatibility,
         is_clean,
     }

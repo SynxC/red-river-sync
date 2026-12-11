@@ -6,7 +6,7 @@ use std::path::{Component, Path};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::deploy::{record_deployed_file, DeployError, UE4SS_MOD_ID};
+use crate::deploy::{record_shared_file, DeployError};
 use crate::layout::AppDataLayout;
 use crate::ledger::{normalize_rel_path, DeployedFile, DeploymentLedger};
 use crate::manifest::{InstallTarget, ManifestError, ModEntry, SquadPackManifest};
@@ -588,6 +588,7 @@ pub fn adopt_existing_mods(
                     mod_id: mod_entry.id.clone(),
                     sha256,
                     source_path,
+                    shared: false,
                 },
             );
             files_adopted += 1;
@@ -632,15 +633,7 @@ pub fn adopt_existing_mods(
         // relies on it, so it isn't left unmanaged and swept into quarantine.
         if mods_txt_path.is_file() {
             let sha256 = sha256_file(&mods_txt_path)?;
-            record_deployed_file(
-                None,
-                &mods_txt_path,
-                &install.project_dir,
-                layout,
-                UE4SS_MOD_ID,
-                sha256,
-                ledger,
-            )?;
+            record_shared_file(&mods_txt_path, &install.project_dir, sha256, ledger)?;
         }
     }
 

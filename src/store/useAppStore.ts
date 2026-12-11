@@ -161,6 +161,7 @@ interface AppState {
   seedDevSandbox: () => Promise<void>;
   recomputeDiff: () => Promise<void>;
   syncConfigs: () => Promise<void>;
+  syncUe4ss: () => Promise<void>;
   runMerger: () => Promise<void>;
   toggleVanillaMode: () => Promise<void>;
   confirmQuarantine: () => Promise<void>;
@@ -533,6 +534,56 @@ export const useAppStore = create<AppState>((set, get) => {
         count > 0
           ? `Synced ${count} configuration file${count === 1 ? "" : "s"}.`
           : "All Synced Configs are already up to date.",
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  syncUe4ss: async () => {
+    const manifest = get().manifest;
+    const syncReport = get().syncReport;
+    if (!manifest || !isTauriRuntime()) return;
+    if (get().vanillaMode) {
+      get().pushToast(
+        "warning",
+        "Disable Vanilla Mode before installing or updating UE4SS.",
+      );
+      return;
+    }
+    if (syncReport?.ue4ss_compatibility.has_incompatible) {
+      get().pushToast(
+        "warning",
+        "Resolve UE4SS compatibility conflicts before installing or updating UE4SS.",
+      );
+      return;
+    }
+
+    const isUpdate = syncReport?.ue4ss_status.status === "outdated";
+    const versionLabel = manifest.ue4ss.version.trim().replace(/^v/i, "");
+    set({
+      busyAction: isUpdate
+        ? `Updating UE4SS to v${versionLabel}...`
+        : `Installing UE4SS v${versionLabel}...`,
+      lastError: null,
+    });
+    try {
+      const result = await tauriApi.syncUe4ss(manifest);
+      const installedLabel = result.version.trim().replace(/^v/i, "");
+      await get().recomputeDiff();
+      await Promise.all([
+        get().refreshModsTxt(false),
+        get().refreshDirectoryStatus(),
+      ]);
+      get().pushToast(
+        "success",
+        isUpdate
+          ? `UE4SS updated to v${installedLabel}.`
+          : `UE4SS v${installedLabel} installed.`,
       );
     } catch (err) {
       const msg = errorMessage(err);

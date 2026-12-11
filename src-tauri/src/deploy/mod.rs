@@ -15,7 +15,10 @@ use crate::staging::{sha256_file, StagingError};
 
 pub use config::{deploy_synced_config, ConfigDeployOutcome, ConfigPolicy};
 pub use pak::{deploy_pak_mod, PakTarget};
-pub use ue4ss::{deploy_lua_mod, deploy_ue4ss_runtime, LuaModSpec, UE4SS_MOD_ID};
+pub use ue4ss::{
+    deploy_lua_mod, deploy_ue4ss_runtime, deploy_ue4ss_runtime_with_options, LuaModSpec,
+    Ue4ssDeployOptions, UE4SS_MOD_ID,
+};
 
 #[derive(Debug, Error)]
 pub enum DeployError {
@@ -93,9 +96,24 @@ pub(crate) fn record_deployed_file(
             mod_id: mod_id.to_string(),
             sha256,
             source_path,
+            shared: false,
         },
     );
 
+    Ok(rel_str)
+}
+
+pub(crate) fn record_shared_file(
+    dst: &Path,
+    project_dir: &Path,
+    sha256: String,
+    ledger: &mut DeploymentLedger,
+) -> Result<String, DeployError> {
+    let rel = dst
+        .strip_prefix(project_dir)
+        .map_err(|_| DeployError::OutsideProjectDir(dst.to_path_buf()))?;
+    let rel_str = normalize_rel_path(rel);
+    ledger.record_file(&rel_str, DeployedFile::new_shared(sha256));
     Ok(rel_str)
 }
 
