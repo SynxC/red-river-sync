@@ -1,6 +1,6 @@
 [package]
 name = "red-river-sync"
-version = "0.1.4"
+version = "0.2.0"
 description = "Squad Pack mod synchronizer for Incursion Red River"
 authors = ["Red River Sync Contributors"]
 edition = "2021"
