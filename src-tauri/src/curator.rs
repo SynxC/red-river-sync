@@ -69,6 +69,8 @@ pub struct ModUpdateResult {
     pub status: ModUpdateStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default)]
+    pub candidate_files: Vec<NexusModFile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +129,31 @@ pub fn select_latest_main_file(files: &[NexusModFile]) -> Option<&NexusModFile> 
         .max_by_key(|file| (file.uploaded_timestamp, file.file_id))
 }
 
+/// Returns candidate Nexus files newer than `pinned_file_id` (`file_id > pinned_file_id`),
+/// excluding `OLD_VERSION`, `ARCHIVED`, and `DELETED` categories, sorted newest first.
+pub fn select_candidate_files(files: &[NexusModFile], pinned_file_id: u64) -> Vec<NexusModFile> {
+    let mut candidates: Vec<NexusModFile> = files
+        .iter()
+        .filter(|file| {
+            if file.file_id <= pinned_file_id {
+                return false;
+            }
+            let excluded = file.category_name.as_deref().is_some_and(|cat| {
+                cat.eq_ignore_ascii_case("OLD_VERSION")
+                    || cat.eq_ignore_ascii_case("ARCHIVED")
+                    || cat.eq_ignore_ascii_case("DELETED")
+            });
+            !excluded
+        })
+        .cloned()
+        .collect();
+
+    candidates.sort_by(|a, b| {
+        (b.uploaded_timestamp, b.file_id).cmp(&(a.uploaded_timestamp, a.file_id))
+    });
+    candidates
+}
+
 /// Returns `true` if remaining Nexus API rate-limit quota is at or below `min_remaining`.
 pub fn should_halt_for_rate_limit(limits: &NexusRateLimits, min_remaining: u32) -> bool {
     let hourly_low = limits
@@ -160,6 +187,7 @@ fn error_update_result(
         )),
         status: ModUpdateStatus::Error,
         message: Some(message),
+        candidate_files: Vec::new(),
     }
 }
 
@@ -183,18 +211,23 @@ pub fn evaluate_mod_update(mod_entry: &ModEntry, files: &[NexusModFile]) -> ModU
                 nexus_url: None,
                 status: ModUpdateStatus::Skipped,
                 message: Some("Direct source (non-Nexus) skipped".to_string()),
+                candidate_files: Vec::new(),
             };
         }
     };
 
+    let candidate_files = select_candidate_files(files, pinned_file_id);
+
     let Some(latest) = select_latest_main_file(files) else {
-        return error_update_result(
+        let mut res = error_update_result(
             mod_entry,
             game_domain,
             nexus_mod_id,
             pinned_file_id,
             format!("No MAIN files found on Nexus for mod #{nexus_mod_id}"),
         );
+        res.candidate_files = candidate_files;
+        return res;
     };
 
     let latest_version = if latest.version.trim().is_empty() {
@@ -229,6 +262,7 @@ pub fn evaluate_mod_update(mod_entry: &ModEntry, files: &[NexusModFile]) -> ModU
         nexus_url: Some(nexus_url),
         status,
         message: None,
+        candidate_files,
     }
 }
 

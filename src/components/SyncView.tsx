@@ -45,6 +45,7 @@ function formatVersionLabel(version: string): string {
 
 export function SyncView() {
   const manifest = useAppStore((s) => s.manifest);
+  const curatorDraft = useAppStore((s) => s.curatorDraft);
   const syncReport = useAppStore((s) => s.syncReport);
   const installedMods = useAppStore((s) => s.installedMods);
   const gameInstall = useAppStore((s) => s.gameInstall);
@@ -227,6 +228,11 @@ export function SyncView() {
                 ? `${manifest.pack_name} · v${manifest.pack_version}`
                 : "No Squad Pack loaded"}
             </span>
+            {settings.curator_mode && curatorDraft && (
+              <span className="px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-400/30 text-violet-300 text-[10px] font-medium">
+                Curator Draft active
+              </span>
+            )}
             {gameInstall?.steam_build_id && (
               <span
                 className={`px-2 py-0.5 rounded-full text-[11px] font-mono-tech border ${

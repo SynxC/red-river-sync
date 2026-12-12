@@ -1,5 +1,10 @@
 import { create } from "zustand";
 
+import {
+  createCuratorDraft,
+  isDraftPublishedOnRemote,
+  resolveActiveManifest,
+} from "../lib/curatorDraft";
 import { getModDownloadUrl } from "../lib/modHelpers";
 import { isTauriRuntime, tauriApi } from "../lib/tauri";
 import {
@@ -16,6 +21,9 @@ import {
   SETTINGS_SCHEMA_VERSION,
   type AppSettings,
   type AppUpdateCheckResult,
+  type ApplyModUpdateOutcome,
+  type ArmedCuratorDropTarget,
+  type CuratorDraft,
   type CuratorUpdateReport,
   type DeployedMod,
   type DetectedExistingMod,
@@ -25,14 +33,17 @@ import {
   type ExportSquadPackReport,
   type ExportSquadPackRequest,
   type GameInstall,
+  type InstallRuleMismatch,
   type KnownDirectoryTarget,
   type LaunchPreflightReport,
+  type ModEntry,
   type ModUpdateProgress,
   type ModsTxtSnapshot,
   type NexusUserValidation,
   type NxmLink,
   type NxmProtocolStatus,
   type PlatformInfo,
+  type RecentDownloadFile,
   type SquadPackManifest,
   type SyncReport,
 } from "../types";
@@ -118,6 +129,9 @@ interface AppState {
   gameInstall: GameInstall | null;
   vanillaMode: boolean;
 
+  remoteManifest: SquadPackManifest | null;
+  curatorDraft: CuratorDraft | null;
+  staleDraftDismissed: boolean;
   manifest: SquadPackManifest | null;
   syncReport: SyncReport | null;
   installedMods: Record<string, DeployedMod>;
@@ -147,6 +161,12 @@ interface AppState {
 
   curatorUpdateReport: CuratorUpdateReport | null;
   checkingCuratorUpdates: boolean;
+  recentDownloads: RecentDownloadFile[];
+  loadingRecentDownloads: boolean;
+  armedCuratorDrop: ArmedCuratorDropTarget | null;
+  droppedAddModArchivePath: string | null;
+  applyingCuratorModId: string | null;
+  curatorLayoutMismatches: Record<string, InstallRuleMismatch>;
   lastExportReport: ExportSquadPackReport | null;
   exportingSquadPack: boolean;
 
@@ -203,6 +223,24 @@ interface AppState {
   openExternal: (url: string) => Promise<void>;
 
   checkCuratorUpdates: () => Promise<void>;
+  refreshRecentDownloads: (limit?: number) => Promise<void>;
+  setArmedCuratorDrop: (target: ArmedCuratorDropTarget | null) => void;
+  setDroppedAddModArchivePath: (path: string | null) => void;
+  applyCuratorModUpdate: (
+    modId: string,
+    targetFileId: number,
+    targetVersion: string,
+    archivePath: string,
+  ) => Promise<boolean>;
+  addModToCuratorDraft: (
+    entry: ModEntry,
+    archivePath: string,
+  ) => Promise<ApplyModUpdateOutcome | null>;
+  removeAddedModFromCuratorDraft: (modId: string) => Promise<boolean>;
+  clearCuratorLayoutMismatch: (modId: string) => void;
+  discardCuratorDraft: () => Promise<void>;
+  dismissStaleDraftWarning: () => void;
+  ensureCuratorDraft: () => CuratorDraft | null;
   exportSquadPack: (
     request: ExportSquadPackRequest,
   ) => Promise<ExportSquadPackReport | null>;
@@ -275,6 +313,9 @@ export const useAppStore = create<AppState>((set, get) => {
   gameInstall: null,
   vanillaMode: false,
 
+  remoteManifest: null,
+  curatorDraft: null,
+  staleDraftDismissed: false,
   manifest: null,
   syncReport: null,
   installedMods: {},
@@ -304,6 +345,12 @@ export const useAppStore = create<AppState>((set, get) => {
 
   curatorUpdateReport: null,
   checkingCuratorUpdates: false,
+  recentDownloads: [],
+  loadingRecentDownloads: false,
+  armedCuratorDrop: null,
+  droppedAddModArchivePath: null,
+  applyingCuratorModId: null,
+  curatorLayoutMismatches: {},
   lastExportReport: null,
   exportingSquadPack: false,
 
@@ -317,7 +364,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
   toasts: [],
 
-  setActiveTab: (tab) => set({ activeTab: tab }),
+  setActiveTab: (tab) =>
+    set((state) => ({
+      activeTab: tab,
+      armedCuratorDrop: tab === "curator" ? state.armedCuratorDrop : null,
+    })),
 
   pushToast: (kind, text) => {
     const id = nextToastId++;
@@ -366,6 +417,7 @@ export const useAppStore = create<AppState>((set, get) => {
         vanillaMode,
         appVersion,
         defaultDownloadsDir,
+        curatorDraft,
       ] = await Promise.all([
         tauriApi.getPlatformInfo(),
         tauriApi.loadSettings(),
@@ -374,6 +426,7 @@ export const useAppStore = create<AppState>((set, get) => {
         tauriApi.getVanillaMode().catch(() => false),
         tauriApi.getAppVersion().catch(() => null),
         tauriApi.getDefaultDownloadsDir().catch(() => null),
+        tauriApi.loadCuratorDraft().catch(() => null),
       ]);
 
       set({
@@ -384,6 +437,12 @@ export const useAppStore = create<AppState>((set, get) => {
         vanillaMode,
         appVersion,
         defaultDownloadsDir,
+        curatorDraft,
+        manifest: resolveActiveManifest(
+          settings.curator_mode,
+          get().remoteManifest,
+          curatorDraft,
+        ),
       });
 
       try {
@@ -436,8 +495,27 @@ export const useAppStore = create<AppState>((set, get) => {
     });
     try {
       const snapshot = await tauriApi.fetchSquadPack();
+      const remoteManifest = snapshot.manifest;
+      let curatorDraft = get().curatorDraft;
+      let publishedClearedVersion: string | null = null;
+
+      if (isDraftPublishedOnRemote(remoteManifest, curatorDraft)) {
+        publishedClearedVersion = remoteManifest.pack_version;
+        await tauriApi.discardCuratorDraft().catch(() => {});
+        curatorDraft = null;
+      }
+
+      const activeManifest = resolveActiveManifest(
+        get().settings.curator_mode,
+        remoteManifest,
+        curatorDraft,
+      );
+      const usingDraft =
+        Boolean(get().settings.curator_mode && curatorDraft) &&
+        activeManifest !== remoteManifest;
+
       const postSync = await fetchPostSyncState(
-        snapshot.manifest,
+        activeManifest ?? remoteManifest,
         snapshot.report.vanilla_mode,
         get().unmanagedFiles,
         get().quarantineDismissed,
@@ -445,17 +523,32 @@ export const useAppStore = create<AppState>((set, get) => {
       );
       await ensureMinDuration(startedAt);
       set({
-        manifest: snapshot.manifest,
+        remoteManifest,
+        curatorDraft,
+        staleDraftDismissed: false,
+        manifest: activeManifest,
         syncReport: snapshot.report,
         installedMods: snapshot.installed_mods,
         expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
         vanillaMode: snapshot.report.vanilla_mode,
         ...postSync,
       });
-      get().pushToast(
-        "success",
-        `Loaded ${snapshot.manifest.pack_name} v${snapshot.manifest.pack_version}`,
-      );
+
+      if (usingDraft) {
+        await get().recomputeDiff();
+      }
+
+      if (publishedClearedVersion) {
+        get().pushToast(
+          "success",
+          `Squad Pack v${publishedClearedVersion} published — draft cleared`,
+        );
+      } else {
+        get().pushToast(
+          "success",
+          `Loaded ${remoteManifest.pack_name} v${remoteManifest.pack_version}`,
+        );
+      }
     } catch (err) {
       await ensureMinDuration(startedAt);
       const msg = errorMessage(err);
@@ -486,9 +579,17 @@ export const useAppStore = create<AppState>((set, get) => {
         ),
         tauriApi.getDirectoryStatus().catch(() => get().directoryStatus),
       ]);
+      const curatorDraft = get().curatorDraft;
+      const activeManifest = resolveActiveManifest(
+        settings.curator_mode,
+        snapshot.manifest,
+        curatorDraft,
+      );
       set({
         settings,
-        manifest: snapshot.manifest,
+        remoteManifest: snapshot.manifest,
+        staleDraftDismissed: false,
+        manifest: activeManifest,
         syncReport: snapshot.report,
         installedMods: snapshot.installed_mods,
         expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
@@ -496,6 +597,9 @@ export const useAppStore = create<AppState>((set, get) => {
         directoryStatus,
         ...postSync,
       });
+      if (settings.curator_mode && curatorDraft) {
+        await get().recomputeDiff();
+      }
       get().pushToast(
         "success",
         `Seeded Dev Sandbox: ${snapshot.manifest.pack_name} v${snapshot.manifest.pack_version}`,
@@ -1116,8 +1220,14 @@ export const useAppStore = create<AppState>((set, get) => {
 
   saveSettings: async (next) => {
     if (!isTauriRuntime()) {
+      const nextManifest = resolveActiveManifest(
+        next.curator_mode,
+        get().remoteManifest,
+        get().curatorDraft,
+      );
       set({
         settings: next,
+        manifest: nextManifest,
         activeTab:
           !next.curator_mode && get().activeTab === "curator"
             ? "sync"
@@ -1131,8 +1241,15 @@ export const useAppStore = create<AppState>((set, get) => {
     set({ busyAction: "Saving settings...", lastError: null });
     try {
       const saved = await tauriApi.saveSettings(next);
+      const prevManifest = get().manifest;
+      const nextManifest = resolveActiveManifest(
+        saved.curator_mode,
+        get().remoteManifest,
+        get().curatorDraft,
+      );
       set({
         settings: saved,
+        manifest: nextManifest,
         activeTab:
           !saved.curator_mode && get().activeTab === "curator"
             ? "sync"
@@ -1150,6 +1267,8 @@ export const useAppStore = create<AppState>((set, get) => {
         prev.squad_pack_url !== saved.squad_pack_url
       ) {
         await get().refreshSquadPack();
+      } else if (prev.curator_mode !== saved.curator_mode && prevManifest !== nextManifest) {
+        await get().recomputeDiff();
       }
       get().pushToast("success", "Settings saved.");
       return true;
@@ -1374,6 +1493,234 @@ export const useAppStore = create<AppState>((set, get) => {
     }
   },
 
+  refreshRecentDownloads: async (limit = 20) => {
+    if (!isTauriRuntime()) return;
+    set({ loadingRecentDownloads: true });
+    try {
+      const files = await tauriApi.listRecentDownloads(limit);
+      set({ recentDownloads: files });
+    } catch (err) {
+      get().pushToast("error", errorMessage(err));
+    } finally {
+      set({ loadingRecentDownloads: false });
+    }
+  },
+
+  setArmedCuratorDrop: (target) => set({ armedCuratorDrop: target }),
+
+  setDroppedAddModArchivePath: (path) =>
+    set({ droppedAddModArchivePath: path }),
+
+  clearCuratorLayoutMismatch: (modId) =>
+    set((state) => {
+      if (!(modId in state.curatorLayoutMismatches)) return state;
+      const next = { ...state.curatorLayoutMismatches };
+      delete next[modId];
+      return { curatorLayoutMismatches: next };
+    }),
+
+  applyCuratorModUpdate: async (
+    modId,
+    targetFileId,
+    targetVersion,
+    archivePath,
+  ) => {
+    if (!isTauriRuntime()) return false;
+    const draft = get().ensureCuratorDraft();
+    if (!draft) {
+      get().pushToast(
+        "warning",
+        "Load a Squad Pack manifest before applying Curator updates.",
+      );
+      return false;
+    }
+
+    set({ applyingCuratorModId: modId, lastError: null });
+    try {
+      const outcome = await tauriApi.applyCuratorModUpdate(
+        draft,
+        modId,
+        targetFileId,
+        targetVersion,
+        archivePath,
+      );
+      if (outcome.status === "layout_mismatch") {
+        set((state) => ({
+          curatorLayoutMismatches: {
+            ...state.curatorLayoutMismatches,
+            [modId]: outcome.mismatch,
+          },
+        }));
+        get().pushToast(
+          "error",
+          `Archive layout did not match install_rules for ${modId}.`,
+        );
+        return false;
+      }
+
+      const updatedDraft = outcome.draft;
+      const activeManifest = resolveActiveManifest(
+        get().settings.curator_mode,
+        get().remoteManifest,
+        updatedDraft,
+      );
+      set((state) => {
+        const nextMismatches = { ...state.curatorLayoutMismatches };
+        delete nextMismatches[modId];
+        return {
+          curatorDraft: updatedDraft,
+          manifest: activeManifest,
+          armedCuratorDrop: null,
+          curatorLayoutMismatches: nextMismatches,
+        };
+      });
+      await get().recomputeDiff();
+      await get().refreshDirectoryStatus();
+      get().pushToast(
+        "success",
+        `Applied ${modId} v${targetVersion} (#${targetFileId}) to Curator Draft.`,
+      );
+      return true;
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+      return false;
+    } finally {
+      set({ applyingCuratorModId: null });
+    }
+  },
+
+  addModToCuratorDraft: async (entry, archivePath) => {
+    if (!isTauriRuntime()) return null;
+    const draft = get().ensureCuratorDraft();
+    if (!draft) {
+      get().pushToast(
+        "warning",
+        "Load a Squad Pack manifest before adding a Mod Entry.",
+      );
+      return null;
+    }
+
+    set({ applyingCuratorModId: entry.id, lastError: null });
+    try {
+      const outcome = await tauriApi.addModToCuratorDraft(
+        draft,
+        entry,
+        archivePath,
+      );
+      if (outcome.status === "layout_mismatch") {
+        get().pushToast(
+          "error",
+          `Archive layout did not match install_rules for ${entry.name}.`,
+        );
+        return outcome;
+      }
+
+      const updatedDraft = outcome.draft;
+      const activeManifest = resolveActiveManifest(
+        get().settings.curator_mode,
+        get().remoteManifest,
+        updatedDraft,
+      );
+      set({
+        curatorDraft: updatedDraft,
+        manifest: activeManifest,
+        armedCuratorDrop: null,
+        droppedAddModArchivePath: null,
+      });
+      await get().recomputeDiff();
+      await Promise.all([
+        get().refreshModsTxt(false),
+        get().refreshDirectoryStatus(),
+      ]);
+      get().pushToast(
+        "success",
+        `Installed & added ${entry.name} v${entry.version} to Curator Draft.`,
+      );
+      return outcome;
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+      return null;
+    } finally {
+      set({ applyingCuratorModId: null });
+    }
+  },
+
+  removeAddedModFromCuratorDraft: async (modId) => {
+    if (!isTauriRuntime()) return false;
+    const draft = get().curatorDraft;
+    if (!draft) return false;
+
+    set({ applyingCuratorModId: modId, lastError: null });
+    try {
+      const updatedDraft = await tauriApi.removeAddedModFromCuratorDraft(
+        draft,
+        modId,
+      );
+      const activeManifest = resolveActiveManifest(
+        get().settings.curator_mode,
+        get().remoteManifest,
+        updatedDraft,
+      );
+      set({
+        curatorDraft: updatedDraft,
+        manifest: activeManifest,
+      });
+      await get().recomputeDiff();
+      await Promise.all([
+        get().refreshModsTxt(false),
+        get().refreshDirectoryStatus(),
+      ]);
+      get().pushToast("info", `Removed ${modId} from Curator Draft.`);
+      return true;
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+      return false;
+    } finally {
+      set({ applyingCuratorModId: null });
+    }
+  },
+
+  discardCuratorDraft: async () => {
+    const remoteManifest = get().remoteManifest;
+    if (isTauriRuntime()) {
+      try {
+        await tauriApi.discardCuratorDraft();
+      } catch (err) {
+        const msg = errorMessage(err);
+        set({ lastError: msg });
+        get().pushToast("error", msg);
+        return;
+      }
+    }
+    set({
+      curatorDraft: null,
+      staleDraftDismissed: false,
+      manifest: resolveActiveManifest(
+        get().settings.curator_mode,
+        remoteManifest,
+        null,
+      ),
+    });
+    await get().recomputeDiff();
+    get().pushToast("info", "Curator Draft discarded.");
+  },
+
+  dismissStaleDraftWarning: () => set({ staleDraftDismissed: true }),
+
+  ensureCuratorDraft: () => {
+    const existing = get().curatorDraft;
+    if (existing) return existing;
+    const remote = get().remoteManifest;
+    if (!remote) return null;
+    return createCuratorDraft(remote);
+  },
+
   exportSquadPack: async (request) => {
     const manifest = get().manifest;
     if (!manifest) {
@@ -1388,6 +1735,26 @@ export const useAppStore = create<AppState>((set, get) => {
     set({ exportingSquadPack: true, lastError: null });
     try {
       const report = await tauriApi.exportSquadPack(manifest, request);
+      const currentDraft = get().curatorDraft;
+      if (currentDraft && get().settings.curator_mode) {
+        const nextDraft: CuratorDraft = {
+          ...currentDraft,
+          exported_pack_version: report.pack_version,
+        };
+        try {
+          const savedDraft = await tauriApi.saveCuratorDraft(nextDraft);
+          set({
+            curatorDraft: savedDraft,
+            manifest: resolveActiveManifest(
+              get().settings.curator_mode,
+              get().remoteManifest,
+              savedDraft,
+            ),
+          });
+        } catch {
+          set({ curatorDraft: nextDraft });
+        }
+      }
       set({ lastExportReport: report });
       const count = report.exported_configs.length;
       get().pushToast(

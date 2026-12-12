@@ -1,19 +1,31 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   Compass,
   ExternalLink,
   FolderOutput,
   Gauge,
+  Layers,
   PackageCheck,
   RefreshCw,
   Settings as SettingsIcon,
+  X,
   XCircle,
 } from "lucide-react";
 
+import {
+  isDraftStale,
+  suggestNextPackVersion,
+  summarizeDraftChanges,
+} from "../lib/curatorDraft";
+import { nexusFilePageUrl } from "../lib/tauri";
 import { useAppStore } from "../store/useAppStore";
-import type { ModUpdateStatus } from "../types";
+import type { ModUpdateResult, ModUpdateStatus, NexusModFile } from "../types";
+import { CuratorAddModCard } from "./CuratorAddModCard";
+import { ModUpdateProgressBar } from "./ModUpdateProgressBar";
+import { RecentDownloadsPicker } from "./RecentDownloadsPicker";
 import { Ue4ssCompatibilityAlert } from "./Ue4ssCompatibilityAlert";
 
 const STATUS_META: Record<
@@ -38,21 +50,75 @@ const STATUS_META: Record<
   },
 };
 
+function getDefaultSelectedFile(
+  result: ModUpdateResult,
+): NexusModFile | undefined {
+  const candidates = result.candidate_files ?? [];
+  if (candidates.length === 0) return undefined;
+  if (result.latest_file_id != null) {
+    const exact = candidates.find((f) => f.file_id === result.latest_file_id);
+    if (exact) return exact;
+  }
+  return candidates[0];
+}
+
 export function CuratorView() {
   const manifest = useAppStore((s) => s.manifest);
+  const remoteManifest = useAppStore((s) => s.remoteManifest);
+  const curatorDraft = useAppStore((s) => s.curatorDraft);
+  const staleDraftDismissed = useAppStore((s) => s.staleDraftDismissed);
   const syncReport = useAppStore((s) => s.syncReport);
   const gameInstall = useAppStore((s) => s.gameInstall);
+  const vanillaMode = useAppStore((s) => s.vanillaMode);
   const settings = useAppStore((s) => s.settings);
   const nexusValidation = useAppStore((s) => s.nexusValidation);
   const curatorUpdateReport = useAppStore((s) => s.curatorUpdateReport);
   const checkingCuratorUpdates = useAppStore((s) => s.checkingCuratorUpdates);
+  const recentDownloads = useAppStore((s) => s.recentDownloads);
+  const loadingRecentDownloads = useAppStore((s) => s.loadingRecentDownloads);
+  const armedCuratorDrop = useAppStore((s) => s.armedCuratorDrop);
+  const applyingCuratorModId = useAppStore((s) => s.applyingCuratorModId);
+  const curatorLayoutMismatches = useAppStore((s) => s.curatorLayoutMismatches);
+  const modUpdateProgress = useAppStore((s) => s.modUpdateProgress);
   const lastExportReport = useAppStore((s) => s.lastExportReport);
   const exportingSquadPack = useAppStore((s) => s.exportingSquadPack);
 
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const checkCuratorUpdates = useAppStore((s) => s.checkCuratorUpdates);
+  const refreshRecentDownloads = useAppStore((s) => s.refreshRecentDownloads);
+  const setArmedCuratorDrop = useAppStore((s) => s.setArmedCuratorDrop);
+  const applyCuratorModUpdate = useAppStore((s) => s.applyCuratorModUpdate);
+  const clearCuratorLayoutMismatch = useAppStore(
+    (s) => s.clearCuratorLayoutMismatch,
+  );
+  const clearModUpdateProgress = useAppStore((s) => s.clearModUpdateProgress);
+  const runMerger = useAppStore((s) => s.runMerger);
+  const discardCuratorDraft = useAppStore((s) => s.discardCuratorDraft);
+  const dismissStaleDraftWarning = useAppStore(
+    (s) => s.dismissStaleDraftWarning,
+  );
   const exportSquadPack = useAppStore((s) => s.exportSquadPack);
   const openExternal = useAppStore((s) => s.openExternal);
+
+  const [confirmDiscardDraft, setConfirmDiscardDraft] = useState(false);
+  const [selectedFileByMod, setSelectedFileByMod] = useState<
+    Record<string, number>
+  >({});
+  const [openPickerModId, setOpenPickerModId] = useState<string | null>(null);
+  const [confirmClearAfterExport, setConfirmClearAfterExport] = useState(false);
+
+  // Close the recent-downloads picker when an armed drag-and-drop apply finishes
+  // and disarms `armedCuratorDrop`.
+  useEffect(() => {
+    if (
+      openPickerModId &&
+      (!armedCuratorDrop ||
+        armedCuratorDrop.kind !== "update_row" ||
+        armedCuratorDrop.mod_id !== openPickerModId)
+    ) {
+      setOpenPickerModId(null);
+    }
+  }, [armedCuratorDrop, openPickerModId]);
 
   const [exportDir, setExportDir] = useState("");
   const [packVersion, setPackVersion] = useState(manifest?.pack_version ?? "");
@@ -61,13 +127,29 @@ export function CuratorView() {
   );
 
   useEffect(() => {
-    if (manifest) {
+    if (curatorDraft) {
+      setPackVersion(
+        suggestNextPackVersion(
+          curatorDraft.base_pack_version,
+          curatorDraft.added_mod_ids.length > 0,
+        ),
+      );
+      setTestedBuildId(
+        gameInstall?.steam_build_id ?? curatorDraft.manifest.tested_steam_build_id,
+      );
+    } else if (manifest) {
       setPackVersion(manifest.pack_version);
       setTestedBuildId(
         gameInstall?.steam_build_id ?? manifest.tested_steam_build_id,
       );
     }
-  }, [manifest, gameInstall?.steam_build_id]);
+  }, [
+    curatorDraft?.base_pack_version,
+    curatorDraft?.added_mod_ids.length,
+    manifest?.pack_version,
+    manifest?.tested_steam_build_id,
+    gameInstall?.steam_build_id,
+  ]);
 
   const activeRateLimits =
     curatorUpdateReport?.rate_limits ?? nexusValidation?.rate_limits ?? null;
@@ -120,8 +202,136 @@ export function CuratorView() {
     );
   }
 
+  const draftIsStale = isDraftStale(remoteManifest, curatorDraft);
+  const draftSummary = curatorDraft
+    ? summarizeDraftChanges(curatorDraft.base_manifest, curatorDraft.manifest)
+    : null;
+
   return (
     <div className="space-y-8">
+      {/* C1: Curator Draft Banner */}
+      {curatorDraft && (
+        <div className="rounded-2xl border border-violet-400/30 bg-violet-500/[0.08] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-violet-200">
+              <span className="w-2 h-2 rounded-full bg-violet-400 shrink-0" />
+              <span>
+                Draft based on v{curatorDraft.base_pack_version} ·{" "}
+                {curatorDraft.updated_mod_ids.length} updated ·{" "}
+                {curatorDraft.added_mod_ids.length} added
+              </span>
+              {curatorDraft.exported_pack_version && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[10px] font-medium">
+                  Exported v{curatorDraft.exported_pack_version} · awaiting push
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-violet-200/75 leading-relaxed">
+              Sync, configs, and IRR Mod Merger are using this draft. Refresh
+              Pack will auto-clear it once your exported version is live on
+              GitHub.
+            </p>
+          </div>
+
+          <div className="flex flex-col items-end gap-1.5 shrink-0">
+            {confirmDiscardDraft ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDiscardDraft(false);
+                      void discardCuratorDraft();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold transition cursor-pointer"
+                  >
+                    Confirm Clear Draft
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDiscardDraft(false)}
+                    className="px-3 py-1.5 rounded-lg border border-white/15 text-zinc-300 hover:bg-white/[0.06] text-xs font-medium transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <span className="text-[10px] text-amber-300 max-w-xs text-right">
+                  Clearing before pushing reverts to remote v
+                  {remoteManifest?.pack_version ?? curatorDraft.base_pack_version}{" "}
+                  and flags your local install as outdated until you push.
+                </span>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardDraft(true)}
+                className="px-3 py-1.5 rounded-lg border border-violet-300/30 bg-violet-500/10 hover:bg-violet-500/20 text-violet-200 text-xs font-medium transition cursor-pointer"
+              >
+                {curatorDraft.exported_pack_version
+                  ? "Clear Draft"
+                  : "Discard Draft"}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* C1: Stale Draft Warning */}
+      {curatorDraft && draftIsStale && !staleDraftDismissed && (
+        <div className="rounded-2xl border border-amber-500/35 bg-amber-500/[0.08] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 text-xs text-amber-200">
+              <div className="font-semibold">
+                Remote Squad Pack changed since you started this draft
+              </div>
+              <p className="text-[11px] text-amber-200/80">
+                Draft started from v{curatorDraft.base_pack_version}, but remote
+                is now v{remoteManifest?.pack_version}. Exporting will overwrite
+                remote changes unless you discard and start fresh.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={dismissStaleDraftWarning}
+              className="px-3 py-1.5 rounded-lg border border-amber-400/30 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-xs font-medium transition cursor-pointer"
+            >
+              Keep Draft
+            </button>
+            <button
+              type="button"
+              onClick={() => void discardCuratorDraft()}
+              className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-semibold transition cursor-pointer"
+            >
+              Discard Draft
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* C2: Merge Reminder */}
+      {syncReport?.merge_required && (
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/[0.07] px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-amber-200">
+            <Layers className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <strong>Run IRR Mod Merger before testing in-game.</strong> Active
+              Merge Inputs changed since the last merge.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={vanillaMode}
+            onClick={() => void runMerger()}
+            className="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold text-xs transition cursor-pointer disabled:opacity-40 shrink-0"
+          >
+            Run IRR Mod Merger
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
@@ -264,78 +474,289 @@ export function CuratorView() {
             <div className="rounded-xl border border-white/[0.07] bg-black/25 divide-y divide-white/[0.06] overflow-hidden">
               {curatorUpdateReport.results.map((result) => {
                 const statusMeta = STATUS_META[result.status];
+                const candidates = result.candidate_files ?? [];
+                const defaultCandidate = getDefaultSelectedFile(result);
+                const selectedFileId =
+                  selectedFileByMod[result.mod_id] ??
+                  defaultCandidate?.file_id ??
+                  result.latest_file_id;
+                const selectedCandidate =
+                  candidates.find((f) => f.file_id === selectedFileId) ??
+                  defaultCandidate;
+                const manifestMod = manifest.mods.find(
+                  (m) => m.id === result.mod_id,
+                );
+                const baseMod = curatorDraft?.base_manifest.mods.find(
+                  (m) => m.id === result.mod_id,
+                );
+                const isUpdatedInDraft = Boolean(
+                  curatorDraft?.updated_mod_ids.includes(result.mod_id),
+                );
+                const openUrl =
+                  manifestMod?.source.type === "nexus" && selectedFileId != null
+                    ? nexusFilePageUrl(
+                        manifestMod.source.game_domain,
+                        manifestMod.source.mod_id,
+                        selectedFileId,
+                      )
+                    : result.nexus_url;
+                const targetVersion =
+                  selectedCandidate?.version?.trim() ||
+                  result.latest_version ||
+                  result.pinned_version;
+                const isPickerOpen = openPickerModId === result.mod_id;
+                const isArmed =
+                  armedCuratorDrop?.kind === "update_row" &&
+                  armedCuratorDrop.mod_id === result.mod_id;
+                const isApplying = applyingCuratorModId === result.mod_id;
+                const progress = modUpdateProgress[result.mod_id];
+                const mismatch = curatorLayoutMismatches[result.mod_id];
+                const canApplyRow =
+                  manifestMod?.source.type === "nexus" &&
+                  selectedFileId != null &&
+                  candidates.length > 0 &&
+                  !vanillaMode;
+
                 return (
-                <div
-                  key={result.mod_id}
-                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium text-white">
-                        {result.mod_name}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full border text-[10px] font-medium ${statusMeta.pillClass}`}
-                      >
-                        {statusMeta.label}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 font-mono-tech">
-                      <span>Pinned: v{result.pinned_version}</span>
-                      {result.pinned_file_id != null && (
-                        <span className="text-zinc-500">
-                          (#{result.pinned_file_id})
-                        </span>
-                      )}
-                      {result.latest_version && (
-                        <>
-                          <span className="text-zinc-600">→</span>
-                          <span
-                            className={
-                              result.status === "update_available"
-                                ? "text-amber-300"
-                                : "text-emerald-300"
-                            }
-                          >
-                            Latest: v{result.latest_version}
-                            {result.latest_file_id != null
-                              ? ` (#${result.latest_file_id})`
-                              : ""}
+                  <div key={result.mod_id} className="p-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-white">
+                            {result.mod_name}
                           </span>
-                        </>
-                      )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full border text-[10px] font-medium ${statusMeta.pillClass}`}
+                          >
+                            {statusMeta.label}
+                          </span>
+                          {isUpdatedInDraft && manifestMod && (
+                            <span className="px-2 py-0.5 rounded-full border border-violet-400/30 bg-violet-500/15 text-violet-200 text-[10px] font-medium font-mono-tech">
+                              In Draft · v
+                              {baseMod?.version ?? result.pinned_version} → v
+                              {manifestMod.version}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 font-mono-tech">
+                          <span>Pinned: v{result.pinned_version}</span>
+                          {result.pinned_file_id != null && (
+                            <span className="text-zinc-500">
+                              (#{result.pinned_file_id})
+                            </span>
+                          )}
+                          {result.latest_version && (
+                            <>
+                              <span className="text-zinc-600">→</span>
+                              <span
+                                className={
+                                  result.status === "update_available"
+                                    ? "text-amber-300"
+                                    : "text-emerald-300"
+                                }
+                              >
+                                Latest: v{result.latest_version}
+                                {result.latest_file_id != null
+                                  ? ` (#${result.latest_file_id})`
+                                  : ""}
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        {result.message && (
+                          <div className="text-[11px] text-zinc-400 flex items-center gap-1.5">
+                            {result.status === "error" && (
+                              <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                            )}
+                            <span>{result.message}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {openUrl && (
+                          <button
+                            type="button"
+                            onClick={() => void openExternal(openUrl)}
+                            className={`px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                              result.status === "update_available" &&
+                              !canApplyRow
+                                ? "bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold"
+                                : "border border-white/10 text-zinc-300 hover:bg-white/[0.05]"
+                            }`}
+                          >
+                            <span>Open on Nexus</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        {canApplyRow && (
+                          <button
+                            type="button"
+                            disabled={isApplying}
+                            onClick={() => {
+                              if (isPickerOpen) {
+                                setOpenPickerModId(null);
+                                if (isArmed) setArmedCuratorDrop(null);
+                              } else {
+                                setOpenPickerModId(result.mod_id);
+                                setArmedCuratorDrop({
+                                  kind: "update_row",
+                                  mod_id: result.mod_id,
+                                  mod_name: result.mod_name,
+                                  target_file_id: selectedFileId,
+                                  target_version: targetVersion,
+                                });
+                                void refreshRecentDownloads();
+                              }
+                            }}
+                            className={`px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer disabled:opacity-40 inline-flex items-center justify-center gap-1.5 ${
+                              isPickerOpen || isArmed
+                                ? "bg-violet-400 hover:bg-violet-300 text-zinc-950"
+                                : "bg-amber-400 hover:bg-amber-300 text-zinc-950"
+                            }`}
+                          >
+                            <Archive className="w-3.5 h-3.5" />
+                            <span>
+                              {isApplying
+                                ? "Applying..."
+                                : isPickerOpen
+                                  ? "Close Picker"
+                                  : "Apply Archive"}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    {result.message && (
-                      <div className="text-[11px] text-zinc-400 flex items-center gap-1.5">
-                        {result.status === "error" && (
-                          <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                        )}
-                        <span>{result.message}</span>
+                    {/* Target file selector (C2) */}
+                    {candidates.length > 0 && (
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
+                        <label
+                          htmlFor={`target-file-${result.mod_id}`}
+                          className="text-[11px] text-zinc-500 shrink-0"
+                        >
+                          Target file:
+                        </label>
+                        <select
+                          id={`target-file-${result.mod_id}`}
+                          value={selectedFileId ?? ""}
+                          onChange={(e) => {
+                            const nextId = Number(e.target.value);
+                            setSelectedFileByMod((prev) => ({
+                              ...prev,
+                              [result.mod_id]: nextId,
+                            }));
+                            const nextFile = candidates.find(
+                              (f) => f.file_id === nextId,
+                            );
+                            if (isArmed && nextFile) {
+                              setArmedCuratorDrop({
+                                kind: "update_row",
+                                mod_id: result.mod_id,
+                                mod_name: result.mod_name,
+                                target_file_id: nextFile.file_id,
+                                target_version:
+                                  nextFile.version.trim() ||
+                                  result.pinned_version,
+                              });
+                            }
+                          }}
+                          className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] font-mono-tech text-[11px] text-zinc-200 focus:outline-none focus:border-white/25"
+                        >
+                          {candidates.map((file) => (
+                            <option
+                              key={file.file_id}
+                              value={file.file_id}
+                              className="bg-zinc-900 text-zinc-100"
+                            >
+                              {file.name || file.file_name} · v
+                              {file.version || "?"} ·{" "}
+                              {file.category_name ?? "FILE"} · #{file.file_id}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     )}
-                  </div>
 
-                  {result.nexus_url && (
-                    <button
-                      type="button"
-                      onClick={() => void openExternal(result.nexus_url!)}
-                      className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-medium transition cursor-pointer inline-flex items-center justify-center gap-1.5 ${
-                        result.status === "update_available"
-                          ? "bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold"
-                          : "border border-white/10 text-zinc-300 hover:bg-white/[0.05]"
-                      }`}
-                    >
-                      <span>
-                        {result.status === "update_available"
-                          ? "Inspect Update"
-                          : "Open on Nexus"}
-                      </span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
+                    {/* Inline U1 progress */}
+                    {progress && (
+                      <ModUpdateProgressBar
+                        progress={progress}
+                        onDismiss={
+                          progress.stage === "failed"
+                            ? () => clearModUpdateProgress(result.mod_id)
+                            : undefined
+                        }
+                      />
+                    )}
+
+                    {/* Layout mismatch details */}
+                    {mismatch && (
+                      <div className="rounded-xl border border-rose-500/30 bg-rose-500/[0.07] p-3 text-xs text-rose-200 space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="font-semibold">
+                            Archive layout mismatch — nothing was modified
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              clearCuratorLayoutMismatch(result.mod_id)
+                            }
+                            className="text-rose-300/70 hover:text-rose-100 cursor-pointer"
+                            aria-label="Dismiss mismatch"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="space-y-1 text-[11px]">
+                          <div>
+                            <span className="text-rose-300/80">
+                              Missing install_rules paths:{" "}
+                            </span>
+                            <span className="font-mono-tech text-rose-100">
+                              {mismatch.missing_from.join(", ")}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-rose-300/80">
+                              Archive top-level entries:{" "}
+                            </span>
+                            <span className="font-mono-tech text-zinc-200">
+                              {mismatch.archive_top_level.length > 0
+                                ? mismatch.archive_top_level.join(", ")
+                                : "(empty)"}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Recent downloads picker + armed drag-drop notice */}
+                    {isPickerOpen && selectedFileId != null && (
+                      <RecentDownloadsPicker
+                        files={recentDownloads}
+                        loading={loadingRecentDownloads}
+                        disabled={isApplying}
+                        prompt="Pick a recent download or drop an archive onto this window"
+                        emptyMessage="No recent .zip, .7z, or .rar archives found in your Downloads folder. Download the file on Nexus and click Refresh, or drag-and-drop it onto the window."
+                        onRefresh={() => void refreshRecentDownloads()}
+                        onSelect={async (dl) => {
+                          const ok = await applyCuratorModUpdate(
+                            result.mod_id,
+                            selectedFileId,
+                            targetVersion,
+                            dl.path,
+                          );
+                          if (ok) {
+                            setOpenPickerModId(null);
+                          }
+                        }}
+                      />
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -350,7 +771,10 @@ export function CuratorView() {
         )}
       </section>
 
-      {/* Section 2: Export Squad Pack */}
+      {/* Section 2: Add Mod Entry (C3) */}
+      <CuratorAddModCard />
+
+      {/* Section 3: Export Squad Pack */}
       <form
         onSubmit={(e) => void handleExportSubmit(e)}
         className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-6 space-y-5"
@@ -393,6 +817,90 @@ export function CuratorView() {
           }
           mode="curator"
         />
+
+        {/* C4: Pre-export Draft Summary */}
+        {curatorDraft && draftSummary && (
+          <div className="rounded-xl border border-violet-400/25 bg-violet-500/[0.06] p-4 text-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-violet-200">
+                Draft Changes Summary (from v{curatorDraft.base_pack_version})
+              </div>
+              <div className="flex flex-wrap items-center gap-2 font-mono-tech text-[11px]">
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/25 text-amber-200">
+                  {draftSummary.updated.length} updated
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-400/30 text-violet-200">
+                  {draftSummary.added.length} added
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-zinc-300">
+                  {draftSummary.syncedConfigCount} synced config
+                  {draftSummary.syncedConfigCount === 1 ? "" : "s"}
+                </span>
+              </div>
+            </div>
+
+            {draftSummary.updated.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-medium">
+                  Updated Mod Entries
+                </div>
+                <div className="rounded-lg bg-black/25 border border-white/[0.06] divide-y divide-white/[0.05]">
+                  {draftSummary.updated.map((u) => (
+                    <div
+                      key={u.mod_id}
+                      className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span className="text-zinc-200 font-medium">
+                        {u.name}
+                      </span>
+                      <span className="font-mono-tech text-[11px] text-amber-300">
+                        v{u.old_version}
+                        {u.old_file_id != null ? ` (#${u.old_file_id})` : ""} →
+                        v{u.new_version}
+                        {u.new_file_id != null ? ` (#${u.new_file_id})` : ""}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {draftSummary.added.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-medium">
+                  Added Mod Entries
+                </div>
+                <div className="rounded-lg bg-black/25 border border-white/[0.06] divide-y divide-white/[0.05]">
+                  {draftSummary.added.map((a) => (
+                    <div
+                      key={a.mod_id}
+                      className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span className="text-zinc-200 font-medium">
+                        {a.name}
+                      </span>
+                      <span className="font-mono-tech text-[11px] text-violet-200">
+                        v{a.version}
+                        {a.file_id != null ? ` (#${a.file_id})` : ""}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {draftIsStale && (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.08] px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Remote Squad Pack changed (v{curatorDraft.base_pack_version} →
+                  v{remoteManifest?.pack_version}) since you started this draft.
+                  Review git diff carefully before pushing.
+                </span>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="space-y-3">
           <div className="space-y-1.5">
@@ -513,11 +1021,56 @@ export function CuratorView() {
               </div>
             )}
 
-            <p className="text-[11px] text-zinc-400">
-              Review with{" "}
-              <span className="font-mono-tech text-zinc-300">git diff</span> and
-              commit/push manually when ready.
-            </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+              <p className="text-[11px] text-zinc-400">
+                Review with{" "}
+                <span className="font-mono-tech text-zinc-300">git diff</span>{" "}
+                and commit/push manually when ready.
+                {curatorDraft && (
+                  <>
+                    {" "}
+                    Your Curator Draft is kept active until{" "}
+                    <strong className="text-zinc-200">Refresh Pack</strong> sees
+                    v{lastExportReport.pack_version} on remote (clearing early
+                    would flag your local install as outdated against the old
+                    remote manifest).
+                  </>
+                )}
+              </p>
+              {curatorDraft && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {confirmClearAfterExport ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmClearAfterExport(false);
+                          void discardCuratorDraft();
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-semibold transition cursor-pointer"
+                      >
+                        Confirm Clear
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearAfterExport(false)}
+                        className="px-2.5 py-1 rounded-lg border border-white/15 text-zinc-300 hover:bg-white/[0.06] text-[11px] transition cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearAfterExport(true)}
+                      className="px-2.5 py-1 rounded-lg border border-white/15 text-zinc-300 hover:bg-white/[0.06] text-[11px] font-medium transition cursor-pointer"
+                    >
+                      Clear Draft
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </form>

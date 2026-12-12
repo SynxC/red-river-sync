@@ -172,6 +172,18 @@ impl ModsTxt {
         self.normalize_order();
     }
 
+    pub fn remove_mod(&mut self, name: &str) -> bool {
+        let before = self.lines.len();
+        self.lines.retain(|line| {
+            !matches!(line, ModsTxtLine::Entry { name: entry_name, .. } if entry_name == name)
+        });
+        let removed = self.lines.len() != before;
+        if removed {
+            self.normalize_order();
+        }
+        removed
+    }
+
     pub fn normalize_order(&mut self) {
         let mut bp_mod: Option<ModsTxtLine> = None;
         let mut keybinds_mod: Option<ModsTxtLine> = None;

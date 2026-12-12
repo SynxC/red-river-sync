@@ -153,17 +153,45 @@ pub struct NexusModFile {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub name: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub file_name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub version: String,
     #[serde(default)]
     pub category_name: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub uploaded_timestamp: u64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub size_kb: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NexusModFilesResponse {
     pub files: Vec<NexusModFile>,
     pub rate_limits: NexusRateLimits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NexusModInfo {
+    pub mod_id: u64,
+    pub game_domain: String,
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub rate_limits: NexusRateLimits,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawNexusModInfo {
+    #[serde(default)]
+    mod_id: Option<u64>,
+    #[serde(default)]
+    domain_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    author: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    version: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -379,6 +407,40 @@ impl NexusClient {
 
         Ok(NexusModFilesResponse {
             files: raw.files,
+            rate_limits,
+        })
+    }
+
+    pub async fn get_mod_info(
+        &self,
+        game_domain: &str,
+        mod_id: u64,
+    ) -> Result<NexusModInfo, NexusError> {
+        let domain = game_domain.trim();
+        if domain.is_empty() || domain.contains('/') || domain.contains('\\') {
+            return Err(NexusError::InvalidRequest(format!(
+                "invalid game_domain '{game_domain}'"
+            )));
+        }
+        if mod_id == 0 {
+            return Err(NexusError::InvalidRequest(
+                "mod_id must be greater than 0".to_string(),
+            ));
+        }
+
+        let url = format!("{NEXUS_API_BASE_URL}/games/{domain}/mods/{mod_id}.json");
+        let (body, rate_limits) = self.get_json_bytes(&url).await?;
+        let raw: RawNexusModInfo = serde_json::from_slice(&body)?;
+
+        Ok(NexusModInfo {
+            mod_id: raw.mod_id.unwrap_or(mod_id),
+            game_domain: raw
+                .domain_name
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| domain.to_string()),
+            name: raw.name.trim().to_string(),
+            author: raw.author.trim().to_string(),
+            version: raw.version.trim().to_string(),
             rate_limits,
         })
     }

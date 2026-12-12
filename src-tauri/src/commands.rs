@@ -12,8 +12,16 @@ use crate::adopt::{
 };
 use crate::curator::{
     check_squad_pack_updates, export_squad_pack_with_ledger as run_export_squad_pack_with_ledger,
-    CuratorUpdateReport, ExportSquadPackReport, ExportSquadPackRequest,
+    select_candidate_files, CuratorUpdateReport, ExportSquadPackReport, ExportSquadPackRequest,
 };
+use crate::curator_apply::{
+    add_mod_to_curator_draft as run_add_mod_to_curator_draft,
+    apply_curator_mod_update as run_apply_curator_mod_update,
+    inspect_mod_archive as run_inspect_mod_archive, list_recent_downloads_in_dir,
+    remove_added_mod_from_curator_draft as run_remove_added_mod_from_curator_draft,
+    ApplyModUpdateOutcome, ArchiveInspection, CuratorApplyError, RecentDownloadFile,
+};
+use crate::curator_draft::CuratorDraft;
 use crate::deploy::{deploy_synced_config, ConfigDeployOutcome};
 use crate::diff::{diff_against_game_install, SyncReport};
 use crate::downloader::ReqwestDownloadTransport;
@@ -31,13 +39,13 @@ use crate::launch::{
 };
 use crate::layout::AppDataLayout;
 use crate::ledger::{normalize_rel_path, with_locked_ledger, DeployedMod, DeploymentLedger};
-use crate::manifest::SquadPackManifest;
+use crate::manifest::{ModEntry, SquadPackManifest};
 use crate::merger::{
     compute_merge_fingerprint, default_dotnet_detector, default_merger_exe_fallback,
     default_merger_runner, run_irr_mod_merger, DotnetRuntimeStatus, MergeRunReport,
 };
 use crate::mods_txt::{discover_ue4ss_mods, Ue4ssDiscoveredMod};
-use crate::nexus::{NexusClient, NexusUserValidation};
+use crate::nexus::{NexusClient, NexusModFile, NexusModInfo, NexusRateLimits, NexusUserValidation};
 use crate::nxm::NxmLink;
 use crate::nxm_registry::{
     platform_nxm_registrar, InMemoryNxmRegistryStore, NxmProtocolStatus, NxmRegistrationState,
@@ -994,6 +1002,205 @@ pub async fn check_curator_updates(
 
     let client = NexusClient::new(api_key).map_err(|err| err.to_string())?;
     Ok(check_squad_pack_updates(&manifest, &client).await)
+}
+
+#[tauri::command]
+pub fn load_curator_draft(app: AppHandle) -> Result<Option<CuratorDraft>, String> {
+    let layout = app_data_layout(&app)?;
+    CuratorDraft::load(&layout.curator_draft_path()).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn save_curator_draft(app: AppHandle, draft: CuratorDraft) -> Result<CuratorDraft, String> {
+    let layout = app_data_layout(&app)?;
+    draft
+        .save_atomic(&layout.curator_draft_path())
+        .map_err(|err| err.to_string())?;
+    Ok(draft)
+}
+
+#[tauri::command]
+pub fn discard_curator_draft(app: AppHandle) -> Result<(), String> {
+    let layout = app_data_layout(&app)?;
+    CuratorDraft::discard(&layout.curator_draft_path()).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn list_recent_downloads(
+    app: AppHandle,
+    limit: Option<usize>,
+) -> Result<Vec<RecentDownloadFile>, String> {
+    let layout = app_data_layout(&app)?;
+    let settings = AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
+    let os_downloads = app.path().download_dir().ok();
+    let Some(downloads_dir) =
+        resolve_downloads_dir(settings.downloads_dir_override.as_deref(), os_downloads)
+    else {
+        return Err(
+            "Could not determine your Downloads folder. Set a Downloads Folder override in Settings."
+                .to_string(),
+        );
+    };
+    list_recent_downloads_in_dir(&downloads_dir, limit.unwrap_or(20))
+        .map_err(|err| format!("failed to read Downloads folder '{}': {err}", downloads_dir.display()))
+}
+
+#[tauri::command]
+pub async fn apply_curator_mod_update(
+    app: AppHandle,
+    draft: CuratorDraft,
+    mod_id: String,
+    target_file_id: u64,
+    target_version: String,
+    archive_path: String,
+) -> Result<ApplyModUpdateOutcome, String> {
+    let ctx = load_command_context(&app)?;
+    tokio::task::spawn_blocking(move || {
+        with_locked_ledger(&ctx.layout.ledger_path(), |ledger| {
+            match run_apply_curator_mod_update(
+                &draft,
+                &mod_id,
+                target_file_id,
+                &target_version,
+                Path::new(&archive_path),
+                &ctx.install,
+                &ctx.layout,
+                ledger,
+                &app,
+            ) {
+                Ok(updated_draft) => Ok::<_, CuratorApplyError>(ApplyModUpdateOutcome::Applied {
+                    draft: updated_draft,
+                }),
+                Err(CuratorApplyError::InstallRuleMismatch(mismatch)) => {
+                    Ok(ApplyModUpdateOutcome::LayoutMismatch { mismatch })
+                }
+                Err(err) => Err(err),
+            }
+        })
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("Curator mod update task failed: {err}"))?
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NexusModLookupResult {
+    pub info: NexusModInfo,
+    pub files: Vec<NexusModFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limits: Option<NexusRateLimits>,
+}
+
+#[tauri::command]
+pub async fn fetch_nexus_mod_info(
+    app: AppHandle,
+    game_domain: String,
+    mod_id: u64,
+) -> Result<NexusModLookupResult, String> {
+    let layout = app_data_layout(&app)?;
+    let settings = AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
+    let api_key = settings
+        .nexus_api_key
+        .clone()
+        .filter(|k| !k.trim().is_empty())
+        .ok_or_else(|| {
+            "Nexus Personal API Key is not configured in Settings. Add your key before fetching Nexus mod metadata."
+                .to_string()
+        })?;
+
+    let client = NexusClient::new(api_key).map_err(|err| err.to_string())?;
+    let info = client
+        .get_mod_info(&game_domain, mod_id)
+        .await
+        .map_err(|err| err.to_string())?;
+    let files_resp = client
+        .get_mod_files(&game_domain, mod_id)
+        .await
+        .map_err(|err| err.to_string())?;
+    let files = select_candidate_files(&files_resp.files, 0);
+    let rate_limits = if !files_resp.rate_limits.is_empty() {
+        Some(files_resp.rate_limits)
+    } else if !info.rate_limits.is_empty() {
+        Some(info.rate_limits.clone())
+    } else {
+        None
+    };
+
+    Ok(NexusModLookupResult {
+        info,
+        files,
+        rate_limits,
+    })
+}
+
+#[tauri::command]
+pub async fn inspect_mod_archive(
+    app: AppHandle,
+    archive_path: String,
+) -> Result<ArchiveInspection, String> {
+    let layout = app_data_layout(&app)?;
+    tokio::task::spawn_blocking(move || {
+        run_inspect_mod_archive(Path::new(&archive_path), &layout).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("archive inspection task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn add_mod_to_curator_draft(
+    app: AppHandle,
+    draft: CuratorDraft,
+    entry: ModEntry,
+    archive_path: String,
+) -> Result<ApplyModUpdateOutcome, String> {
+    let ctx = load_command_context(&app)?;
+    tokio::task::spawn_blocking(move || {
+        with_locked_ledger(&ctx.layout.ledger_path(), |ledger| {
+            match run_add_mod_to_curator_draft(
+                &draft,
+                entry,
+                Path::new(&archive_path),
+                &ctx.install,
+                &ctx.layout,
+                ledger,
+                &app,
+            ) {
+                Ok(updated_draft) => Ok::<_, CuratorApplyError>(ApplyModUpdateOutcome::Applied {
+                    draft: updated_draft,
+                }),
+                Err(CuratorApplyError::InstallRuleMismatch(mismatch)) => {
+                    Ok(ApplyModUpdateOutcome::LayoutMismatch { mismatch })
+                }
+                Err(err) => Err(err),
+            }
+        })
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("Curator add-mod task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn remove_added_mod_from_curator_draft(
+    app: AppHandle,
+    draft: CuratorDraft,
+    mod_id: String,
+) -> Result<CuratorDraft, String> {
+    let ctx = load_command_context(&app)?;
+    tokio::task::spawn_blocking(move || {
+        with_locked_ledger(&ctx.layout.ledger_path(), |ledger| {
+            run_remove_added_mod_from_curator_draft(
+                &draft,
+                &mod_id,
+                &ctx.install,
+                &ctx.layout,
+                ledger,
+            )
+        })
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("Curator remove-mod task failed: {err}"))?
 }
 
 #[tauri::command]

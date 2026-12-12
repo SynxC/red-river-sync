@@ -1,6 +1,8 @@
 pub mod adopt;
 pub mod commands;
 pub mod curator;
+pub mod curator_apply;
+pub mod curator_draft;
 pub mod deploy;
 pub mod diff;
 pub mod downloader;
@@ -174,6 +176,15 @@ pub fn run() {
             commands::set_vanilla_mode,
             commands::open_external_url,
             commands::check_curator_updates,
+            commands::load_curator_draft,
+            commands::save_curator_draft,
+            commands::discard_curator_draft,
+            commands::list_recent_downloads,
+            commands::apply_curator_mod_update,
+            commands::fetch_nexus_mod_info,
+            commands::inspect_mod_archive,
+            commands::add_mod_to_curator_draft,
+            commands::remove_added_mod_from_curator_draft,
             commands::export_squad_pack,
             commands::check_launch_preflight,
             commands::launch_game,

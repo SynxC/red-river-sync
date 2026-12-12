@@ -45,4 +45,8 @@ impl AppDataLayout {
     pub fn settings_path(&self) -> PathBuf {
         self.root.join("settings.json")
     }
+
+    pub fn curator_draft_path(&self) -> PathBuf {
+        self.root.join("curator-draft.json")
+    }
 }

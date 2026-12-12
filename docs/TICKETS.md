@@ -119,7 +119,7 @@ Lets squad members bring missing/outdated **Mod Entries** and **UE4SS** up to th
 **Constraints:**
 - Every squad member uses a **free** Nexus account. No Premium direct-download API path (per [ADR 0002](adr/0002-git-manifest-and-nxm-guided-downloads.md)).
 - Nexus Mods currently disables **Mod Manager Download (`nxm://`)** for *Incursion Red River* (no official Vortex support on Nexus yet), so free-account Nexus downloads use **Manual Download** in the browser paired with an automatic **`Downloads` folder watcher** (plus drag-and-drop fallback). Existing `nxm://` handling is kept intact in case Nexus enables it later.
-- Curator in-app updates (bumping pinned mods to newer Nexus files) are **deferred** (see "Deferred" below).
+- Curator in-app updates (bumping pinned mods to newer Nexus files) are planned separately under **Curator In-App Updates & Add-Mod Workflow** (C1–C6) below.
 - UE4SS compatibility is declared by the **Curator** per **Mod Entry** and enforced by the app (per [ADR 0004](adr/0004-curator-declared-ue4ss-requirements.md)).
 
 ```mermaid
@@ -204,7 +204,114 @@ Recommended order: **U1 → U2**, then **U3 → U4**. U3 has no blockers and can
 
 ---
 
+# Curator In-App Updates & Add-Mod Workflow — Implementation Tickets
+
+Lets the **Curator** bump existing **Mod Entries** to newer Nexus files and add new mods (such as `ShowMeTheKeys`) without hand-editing `manifest.json` or running `Get-FileHash`. The Curator still downloads each archive from Nexus in the browser. After that, the app hashes it, checks its layout, installs it for local testing, and records it in a **Curator Draft** that is exported as the next **Squad Pack** version.
+
+**Constraints:**
+- Free Nexus accounts only: archives come from Manual Download in the browser (no Premium CDN API).
+- Reuse the existing `downloads_dir_override` setting (blank = OS `Downloads` folder via `resolve_downloads_dir`) wherever the app looks for downloaded archives.
+- Never auto-pick the newest Nexus file. Mods can publish several variants (e.g. *Drugs Plus* `v3 (#769)` → `v1 (#821)`), so the Curator picks the exact target file.
+- `manifest.json` stays at `schema_version: 1`, with no new manifest fields in this phase. Squad members on v0.2.x must be able to read every exported manifest.
+- No Tauri dialog plugin is installed. Archives are chosen from a recent-downloads list or dropped onto the window.
+
+```mermaid
+flowchart TD
+    C1["C1: Curator Draft (store-owned, persisted)"]
+    C2["C2: Apply Archive to Update Row"]
+    C3["C3: Add Mod Entry"]
+    C4["C4: Export Draft as Squad Pack"]
+    C5["C5: Rollback from Ledger Snapshots"]
+    C6["C6: Downloads Filename Auto-Match"]
+
+    C1 --> C2
+    C1 --> C3
+    C2 --> C4
+    C3 --> C4
+    C2 --> C5
+    C2 --> C6
+    C3 --> C6
+```
+
+**v0.3.0:** C1 → C2 → C3 → C4 (C3 can run in parallel with C2 once C1 lands).
+**v0.3.x:** C5, C6.
+
+---
+
+## C1 — Curator Draft (store-owned, persisted)
+- **Blocked by:** None
+- **Scope:**
+  - **Model:** `CuratorDraft { base_pack_version, base_manifest: SquadPackManifest, manifest: SquadPackManifest, updated_mod_ids: Vec<String>, added_mod_ids: Vec<String> }`. `base_manifest` is the remote manifest the draft started from, so C4 can summarize changes and C1 can detect a stale draft.
+  - **Persistence (Rust, new `src-tauri/src/curator_draft.rs`):** `AppDataLayout::curator_draft_path()` (`<app data>/curator-draft.json`) with atomic save, load (missing file = `None`), and clear. `save` runs `manifest.validate()` and rejects invalid drafts. Commands: `load_curator_draft`, `save_curator_draft`, `discard_curator_draft`.
+  - **Single source of truth in the store, not in backend commands.** `useAppStore` keeps `remoteManifest` and `curatorDraft`. The existing `manifest` field becomes the *active* manifest: `curatorMode && curatorDraft ? curatorDraft.manifest : remoteManifest`. Every existing command keeps receiving `manifest` from the store (sync configs, merger, Downloads watcher, launch pre-flight, compute diff), so they all agree. No backend command other than the draft commands needs to know drafts exist.
+  - The draft is created lazily (a copy of `remoteManifest`) on the first C2/C3 edit. It is ignored, but not deleted, while Curator Mode is off.
+  - **Stale draft:** after **Refresh Pack**, if `remoteManifest` differs from `draft.base_manifest` (and is not the Curator's own published export, see C4), show a "Remote Squad Pack changed since you started this draft" warning with **Keep Draft** / **Discard Draft**. No automatic rebasing.
+  - **UI:** Curator Draft banner at the top of **Curator View** (`Draft based on v1.0.0 · 6 updated · 1 added`) with **Discard Draft** (confirmation required). A small "Curator Draft active" pill on **Sync View** so the Curator knows the diff is computed against the draft.
+- **Done when:** Rust tests cover draft round-trip, missing file → `None`, invalid manifest rejected on save, and discard. Pure TS helpers in `src/lib/curatorDraft.ts` (`resolveActiveManifest`, `isDraftStale`) are covered with `node:test`, in the same style as `tests/updateQueue.test.ts`.
+
+## C2 — Apply Archive to Update Row
+- **Blocked by:** C1
+- **Scope:**
+  - **Pick the target file:** extend `NexusModFile` with `file_name` and `size_kb`. Extend `ModUpdateResult` with `candidate_files[]`: all files with `file_id > pinned_file_id`, excluding `OLD_VERSION`, `ARCHIVED`, and `DELETED` categories, newest first. Default selection is the latest `MAIN` file (the existing `select_latest_main_file` rule). Show name, version, category, and `#file_id`.
+  - **Recent downloads (Rust):** `list_recent_downloads(limit)` returns `.zip`/`.7z`/`.rar` files in the resolved Downloads folder (name, path, size, modified), newest first, skipping `.crdownload`/`.part`/`.tmp`.
+  - **Shared layout check (Rust, new `src-tauri/src/curator_apply.rs`):** `validate_install_rules(staged_dir, rules) -> Result<(), InstallRuleMismatch { missing_from: Vec<String>, archive_top_level: Vec<String> }>`. Every `install_rules[].from` must exist, and `paks_mods`/`logic_mods` sources must contain at least one `.pak`/`.ucas`/`.utoc`. C3 reuses it.
+  - **`apply_curator_mod_update(draft, mod_id, target_file_id, target_version, archive_path)`:**
+    1. Refuse in Vanilla Mode and for non-Nexus (`direct`) entries.
+    2. Hash the archive and extract it to a temp inspection dir under the app data root. Run `validate_install_rules`. On mismatch, return `InstallRuleMismatch` without touching the game directory, the ledger, or the draft, and remove the temp dir.
+    3. Build the updated entry (`version`, `source.file_id`, `sha256`; keep `install_rules`, `configs`, `ue4ss_requirement`). Deploy with the existing `stage_and_deploy_mod` inside `with_locked_ledger`. It already caches the archive in `archives/`, removes files from the old version that weren't redeployed, and calls `record_mod`.
+    4. Write the entry into the draft, add `mod_id` to `updated_mod_ids`, save the draft, and return it.
+    - Do **not** compute `expected_files` here. C4 export already fingerprints mods from the ledger.
+  - **Merge reminder:** because the store recomputes the diff against the draft after each apply, `merge_required` appears on its own when a Merge Input changes. **Curator View** shows "Run IRR Mod Merger before testing in-game" while that is true.
+  - **UI (per update row):** target-file selector · **Open on Nexus** (opens the selected `file_id`) · **Apply Archive** opens a small picker with recent downloads, and also *arms* the row so the next window drop goes to this row instead of the squad intake (`DropOverlay` routing). Show U1 progress inline. Once applied, show an `In Draft · v1.3.5 → v1.3.9` pill. On `InstallRuleMismatch`, list the missing `from` paths and the archive's top-level entries.
+- **Done when:** Rust integration tests cover: a successful apply (ledger version and files updated, old-version-only files removed, archive cached, draft entry updated); a layout mismatch leaving the game dir, ledger, and draft untouched; Vanilla Mode refusal; and `candidate_files` filtering and default selection (pure function, table-driven).
+
+## C3 — Add Mod Entry
+- **Blocked by:** C1 (reuses `validate_install_rules` from C2)
+- **Scope:**
+  - **Nexus metadata:** `NexusClient::get_mod_info(game_domain, mod_id)` (`/v1/games/{domain}/mods/{id}.json`) → `name`, `author`, `version`. Command `fetch_nexus_mod_info`. Parse Nexus URLs (`https://www.nexusmods.com/{domain}/mods/{id}[?tab=files&file_id={fid}]`) in a pure TS helper, tested with `node:test`.
+  - **`inspect_mod_archive(archive_path) -> ArchiveInspection { sha256, top_level_entries, suggested_install_rules, suggested_ue4ss_requirement, warnings }`:** extract to a temp dir, infer, then delete the temp dir. Rules:
+    - `ue4ss/Mods/<Folder>/` → `{ from: "ue4ss/Mods/<Folder>", to: "ue4ss_mods", enable_in_mods_txt: true }`
+    - `<Folder>/Scripts/` or `<Folder>/dlls/` at any depth → `{ from: "<path>/<Folder>", to: "ue4ss_mods", enable_in_mods_txt: true }`
+    - a `LogicMods/` directory → `{ from: "<path>/LogicMods", to: "logic_mods" }`
+    - a directory containing `.pak`/`.ucas`/`.utoc` outside `LogicMods/` → `{ from: "<that dir or .>", to: "paks_mods" }`
+    - Hybrid archives produce several rules. A UE4SS or LogicMods rule suggests `ue4ss_requirement: ">=3.0.0"` (editable, clearable).
+  - **UE4SS folder name guardrail:** the deployed folder name is the last segment of `from`, and `"."` falls back to the mod `id` (`derive_lua_mod_folder_name` in [intake.rs](../src-tauri/src/intake.rs)). Every inferred or edited `ue4ss_mods` rule must therefore end in a real folder name. **Flat archives** (`Scripts/` at the archive root, no mod folder) are a **blocking error** in v0.3.0 with an explanation. Without one, the mod would install to `ue4ss/Mods/<mod-id>/` and not match `mods.txt` or an existing install. See "Explicit UE4SS target folder" under Deferred.
+  - **`add_mod_to_curator_draft(draft, entry, archive_path)`:** confirm the archive hash equals `entry.sha256`, run `validate_install_rules` on the extracted archive, check that the resulting draft manifest passes `validate()` (unique `id`, etc.), deploy with `stage_and_deploy_mod` under `with_locked_ledger`, append the entry, add it to `added_mod_ids`, save the draft, and return it. Files already on disk for the mod (e.g. an unmanaged `ue4ss/Mods/ShowMeTheKeys/`) become ledger-tracked.
+  - **`remove_added_mod_from_curator_draft(draft, mod_id)`:** allowed only for `added_mod_ids`. Remove ledger-owned files for that mod, prune empty dirs, remove its `mods.txt` entry, drop `ledger.mods[mod_id]`, and remove the entry from the draft.
+  - **UI:** **Add Mod Entry** card in **Curator View**. Paste a Nexus URL to fetch metadata and the file list. Pick a recent download or drop an archive to inspect it. Pre-filled editable fields: `id` (slug of name, uniqueness checked), `name`, `author`, `version`, `file_id`, `load_order` (current max + 10), `requires_merge` (default false), `ue4ss_requirement`, and the inferred `install_rules`. **Install & Add to Draft** button. Added rows show an `Added in Draft` pill with **Remove**.
+- **Done when:** Rust tests cover inference for PAK-only, `ue4ss/Mods/ShowMeTheKeys/`, `ShowMeTheKeys/Scripts/main.lua` (+ `enabled.txt`), LogicMods, and hybrid archives; the flat-archive blocking error; duplicate `id` rejection; and add → remove round-trips that leave the game dir and ledger as they were.
+
+## C4 — Export Draft as Squad Pack
+- **Blocked by:** C2, C3
+- **Scope:**
+  - **Export Squad Pack** sends the active manifest (the draft, when present). The existing `export_squad_pack_with_ledger` then fingerprints `expected_files` for every entry whose ledger version matches.
+  - **Pre-export summary**, computed by a pure TS helper `summarizeDraftChanges(base_manifest, draft.manifest)` (`node:test`): updated entries (old → new version / `file_id`), added entries, and Synced Config count, next to the existing U3 UE4SS compatibility alert.
+  - Pre-fill **Pack Version** with a bump from `base_pack_version`: minor if any mod was added, patch otherwise. Editable.
+  - **Keep the draft until it is published.** Store the exported `pack_version` on the draft. On the next **Refresh Pack**, if the remote `pack_version` equals it, clear the draft automatically ("Squad Pack v1.1.0 published — draft cleared"). Clearing right after export would make the active manifest fall back to the old remote one and flag the Curator's own install as outdated until they push. A manual **Clear Draft** stays available, with that warning.
+- **Done when:** End-to-end Rust test: start from a manifest, apply an update (C2), add a UE4SS mod (C3), export, re-parse the written `manifest.json` with `SquadPackManifest::parse_and_validate`, and check the new `version`/`file_id`/`sha256`, the added entry, and the `expected_files` fingerprints against files on disk.
+
+---
+
+## C5 — Rollback from Ledger Snapshots (v0.3.x)
+- **Blocked by:** C2
+- **Scope:**
+  - **Why snapshots:** adopted mods are staged by game-relative path (`staged/<id>/<version>/<rel_path>`) and have no cached archive, so re-running `install_rules` against an old staged dir does not work for them. Restore from what the ledger recorded instead, mirroring `Ue4ssRollbackSnapshot` in [ue4ss_sync.rs](../src-tauri/src/ue4ss_sync.rs).
+  - On the **first** apply per mod, store `rollback_snapshots[mod_id] = { previous_entry, previous_ledger_files: { rel_path → DeployedFile }, previous_ledger_mod }` in the draft.
+  - **Collision-safe staging:** switch C2 to `stage_archive_versioned` / `AppDataLayout::staged_dir_versioned(mod_id, version, sha256)` (`staged/<id>/<version>-<sha8>/`), so applying a new archive never overwrites the staged files a snapshot points to (including same-version Nexus re-uploads). Keep `stage_archive` unchanged for existing callers.
+  - **`rollback_curator_mod_update(draft, mod_id)`:** remove files currently owned by the mod that aren't in the snapshot, copy each snapshot file back from `layout.root()/source_path` (verifying its SHA-256), restore the ledger file entries and `ledger.mods[mod_id]`, restore the draft entry, and drop the mod from `updated_mod_ids`. If a snapshot source is missing, fail before changing anything and say which files are missing.
+  - **UI:** **Rollback** button on rows marked `In Draft`.
+- **Done when:** Tests roll back both an archive-installed mod and an **adopted** mod to their exact previous files and ledger state; a missing snapshot source fails without partial changes; staged dirs for two archives with the same version don't collide.
+
+## C6 — Downloads Filename Auto-Match (v0.3.x)
+- **Blocked by:** C2, C3
+- **Scope:**
+  - The Curator can't match by SHA-256 (the new hash isn't known yet), so match by filename. Nexus manual downloads are usually named `<Name>-<mod_id>-<version-with-dashes>-<unix_timestamp>.<ext>`. Parse that in a pure helper and match `mod_id` to update rows (and to the Add Mod form's mod id).
+  - In the C2/C3 picker, pin and highlight matched archives. When **Curator View** is focused, refresh `list_recent_downloads` and badge each row that has a matching new download (`Downloaded · ready to apply`). Never apply automatically; the Curator confirms.
+  - The naming is a convention, not a guarantee. Unmatched archives stay selectable in the picker.
+- **Done when:** Table-driven tests cover typical Nexus filenames (multi-dash names, dotted and dashed versions, `.zip`/`.7z`/`.rar`) and non-Nexus filenames that must not match.
+
+---
+
 ## Deferred (follow-up)
-- **Curator in-app updates:** pick the target Nexus file (don't auto-pick the newest MAIN file, since mods may ship several variants), check that `install_rules[].from` paths exist in the new archive, keep a persisted Curator draft manifest so the diff doesn't flag the Curator's own install as outdated, plus rollback and export.
-- **Staging Area pruning:** remove staged versions and cached archives no longer referenced by the active **Squad Pack** or the **Deployment Ledger**.
-- **Staging key collisions:** key staged dirs by `<version>-<sha8>` so a same-version re-upload can't overwrite a rollback target.
+- **Explicit UE4SS target folder:** an optional `install_rules[].target_folder` so flat archives (`Scripts/` at the archive root) can deploy to the right `ue4ss/Mods/<Folder>/`. Older clients ignore unknown fields and would deploy to `ue4ss/Mods/<mod-id>/`, so this needs a minimum-app-version gate in the manifest first.
+- **Staging Area pruning:** remove staged versions and cached archives no longer referenced by the active **Squad Pack**, the **Curator Draft**, or the **Deployment Ledger**.

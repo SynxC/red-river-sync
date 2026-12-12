@@ -61,6 +61,21 @@ pub fn sha256_file(path: &Path) -> Result<String, StagingError> {
     Ok(hex)
 }
 
+/// Extracts a `.zip`, `.7z`, or `.rar` archive into `target_dir` without
+/// verifying a pre-known SHA-256 hash. Used by Curator archive inspection and
+/// layout validation before staging.
+pub fn extract_archive_to_dir(
+    archive_path: &Path,
+    target_dir: &Path,
+) -> Result<(), StagingError> {
+    let format = detect_archive_format(archive_path)?;
+    match format {
+        ArchiveFormat::Zip => extract_zip(archive_path, target_dir),
+        ArchiveFormat::SevenZ => extract_7z(archive_path, target_dir),
+        ArchiveFormat::Rar => extract_rar(archive_path, target_dir),
+    }
+}
+
 pub fn stage_archive(
     layout: &AppDataLayout,
     archive_path: &Path,
@@ -80,7 +95,8 @@ pub fn stage_archive(
         });
     }
 
-    let format = detect_archive_format(archive_path)?;
+    // Validate archive format before creating any staged directory.
+    let _ = detect_archive_format(archive_path)?;
 
     let target_dir = layout.staged_dir(mod_id, version);
     let parent_dir = target_dir
@@ -97,11 +113,7 @@ pub fn stage_archive(
         fs::remove_dir_all(&temp_dir)?;
     }
 
-    let extract_result = match format {
-        ArchiveFormat::Zip => extract_zip(archive_path, &temp_dir),
-        ArchiveFormat::SevenZ => extract_7z(archive_path, &temp_dir),
-        ArchiveFormat::Rar => extract_rar(archive_path, &temp_dir),
-    };
+    let extract_result = extract_archive_to_dir(archive_path, &temp_dir);
 
     if let Err(err) = extract_result {
         let _ = fs::remove_dir_all(&temp_dir);

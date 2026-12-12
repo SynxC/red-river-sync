@@ -31,6 +31,31 @@ export interface NexusDownloadLinksResponse {
   rate_limits: NexusRateLimits;
 }
 
+export interface NexusModFile {
+  file_id: number;
+  name: string;
+  file_name: string;
+  version: string;
+  category_name?: string | null;
+  uploaded_timestamp: number;
+  size_kb: number;
+}
+
+export interface NexusModInfo {
+  mod_id: number;
+  game_domain: string;
+  name: string;
+  author: string;
+  version: string;
+  rate_limits: NexusRateLimits;
+}
+
+export interface NexusModLookupResult {
+  info: NexusModInfo;
+  files: NexusModFile[];
+  rate_limits?: NexusRateLimits | null;
+}
+
 export interface NxmLink {
   game_domain: string;
   mod_id: number;

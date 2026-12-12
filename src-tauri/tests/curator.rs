@@ -153,16 +153,20 @@ fn pure_evaluate_mod_update_handles_up_to_date_update_available_direct_and_no_ma
         NexusModFile {
             file_id: 500,
             name: "Better AI 1.0.0".into(),
+            file_name: "better-ai-1.0.0.zip".into(),
             version: "1.0.0".into(),
             category_name: Some("MAIN".into()),
             uploaded_timestamp: 1_730_000_000,
+            size_kb: 1024,
         },
         NexusModFile {
             file_id: 505,
             name: "Optional Harder AI".into(),
+            file_name: "optional-harder-ai.zip".into(),
             version: "1.1.0".into(),
             category_name: Some("OPTIONAL".into()),
             uploaded_timestamp: 1_735_000_000,
+            size_kb: 256,
         },
     ];
     let res = evaluate_mod_update(&entry, &up_to_date_files);
@@ -175,16 +179,20 @@ fn pure_evaluate_mod_update_handles_up_to_date_update_available_direct_and_no_ma
         NexusModFile {
             file_id: 500,
             name: "Better AI 1.0.0".into(),
+            file_name: "better-ai-1.0.0.zip".into(),
             version: "1.0.0".into(),
             category_name: Some("OLD_VERSION".into()),
             uploaded_timestamp: 1_730_000_000,
+            size_kb: 1024,
         },
         NexusModFile {
             file_id: 612,
             name: "Better AI 1.2.0".into(),
+            file_name: "better-ai-1.2.0.zip".into(),
             version: "1.2.0".into(),
             category_name: Some("MAIN".into()),
             uploaded_timestamp: 1_735_689_600,
+            size_kb: 2048,
         },
     ];
     let res = evaluate_mod_update(&entry, &update_files);
@@ -206,9 +214,11 @@ fn pure_evaluate_mod_update_handles_up_to_date_update_available_direct_and_no_ma
     let no_main = vec![NexusModFile {
         file_id: 505,
         name: "Archived".into(),
+        file_name: "archived.zip".into(),
         version: "0.9.0".into(),
         category_name: Some("ARCHIVED".into()),
         uploaded_timestamp: 1_720_000_000,
+        size_kb: 512,
     }];
     let res = evaluate_mod_update(&entry, &no_main);
     assert_eq!(res.status, ModUpdateStatus::Error);

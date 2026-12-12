@@ -1,5 +1,15 @@
-import type { NexusRateLimits } from "./nexus";
+import type { InstallRule, SquadPackManifest } from "./manifest";
+import type { NexusModFile, NexusRateLimits } from "./nexus";
 import type { Ue4ssCompatibilityReport } from "./sync";
+
+export interface CuratorDraft {
+  base_pack_version: string;
+  base_manifest: SquadPackManifest;
+  manifest: SquadPackManifest;
+  updated_mod_ids: string[];
+  added_mod_ids: string[];
+  exported_pack_version?: string | null;
+}
 
 export type ModUpdateStatus =
   | "up_to_date"
@@ -18,7 +28,44 @@ export interface ModUpdateResult {
   nexus_url?: string;
   status: ModUpdateStatus;
   message?: string;
+  candidate_files?: NexusModFile[];
 }
+
+export interface RecentDownloadFile {
+  name: string;
+  path: string;
+  size_bytes: number;
+  modified_epoch_ms: number;
+}
+
+export interface InstallRuleMismatch {
+  missing_from: string[];
+  archive_top_level: string[];
+}
+
+export interface ArchiveInspection {
+  sha256: string;
+  top_level_entries: string[];
+  suggested_install_rules: InstallRule[];
+  suggested_ue4ss_requirement?: string | null;
+  warnings: string[];
+}
+
+export type ApplyModUpdateOutcome =
+  | { status: "applied"; draft: CuratorDraft }
+  | { status: "layout_mismatch"; mismatch: InstallRuleMismatch };
+
+export type ArmedCuratorDropTarget =
+  | {
+      kind: "update_row";
+      mod_id: string;
+      mod_name: string;
+      target_file_id: number;
+      target_version: string;
+    }
+  | {
+      kind: "add_mod";
+    };
 
 export interface CuratorUpdateReport {
   total_mods: number;

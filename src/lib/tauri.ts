@@ -9,7 +9,10 @@ import {
   type AdoptModsReport,
   type AppSettings,
   type AppUpdateCheckResult,
+  type ApplyModUpdateOutcome,
+  type ArchiveInspection,
   type ConfigSyncReport,
+  type CuratorDraft,
   type CuratorUpdateReport,
   type DirectoryStatus,
   type DotnetRuntimeStatus,
@@ -24,14 +27,17 @@ import {
   type LaunchGameResult,
   type LaunchPreflightReport,
   type MergeRunReport,
+  type ModEntry,
   type ModUpdateProgress,
   type ModsTxtSnapshot,
+  type NexusModLookupResult,
   type NexusUserValidation,
   type NxmLink,
   type NxmProtocolStatus,
   type NxmRegistrationResult,
   type PlatformInfo,
   type QuarantineReport,
+  type RecentDownloadFile,
   type SquadPackManifest,
   type SquadPackSyncSnapshot,
   type Ue4ssSyncResult,
@@ -228,6 +234,76 @@ export const tauriApi = {
     manifest: SquadPackManifest,
   ): Promise<CuratorUpdateReport> {
     return invoke<CuratorUpdateReport>("check_curator_updates", { manifest });
+  },
+
+  loadCuratorDraft(): Promise<CuratorDraft | null> {
+    return invoke<CuratorDraft | null>("load_curator_draft");
+  },
+
+  saveCuratorDraft(draft: CuratorDraft): Promise<CuratorDraft> {
+    return invoke<CuratorDraft>("save_curator_draft", { draft });
+  },
+
+  discardCuratorDraft(): Promise<void> {
+    return invoke<void>("discard_curator_draft");
+  },
+
+  listRecentDownloads(limit?: number): Promise<RecentDownloadFile[]> {
+    return invoke<RecentDownloadFile[]>("list_recent_downloads", {
+      limit: limit ?? null,
+    });
+  },
+
+  applyCuratorModUpdate(
+    draft: CuratorDraft,
+    modId: string,
+    targetFileId: number,
+    targetVersion: string,
+    archivePath: string,
+  ): Promise<ApplyModUpdateOutcome> {
+    return invoke<ApplyModUpdateOutcome>("apply_curator_mod_update", {
+      draft,
+      modId,
+      targetFileId,
+      targetVersion,
+      archivePath,
+    });
+  },
+
+  fetchNexusModInfo(
+    gameDomain: string,
+    modId: number,
+  ): Promise<NexusModLookupResult> {
+    return invoke<NexusModLookupResult>("fetch_nexus_mod_info", {
+      gameDomain,
+      modId,
+    });
+  },
+
+  inspectModArchive(archivePath: string): Promise<ArchiveInspection> {
+    return invoke<ArchiveInspection>("inspect_mod_archive", { archivePath });
+  },
+
+  addModToCuratorDraft(
+    draft: CuratorDraft,
+    entry: ModEntry,
+    archivePath: string,
+  ): Promise<ApplyModUpdateOutcome> {
+    return invoke<ApplyModUpdateOutcome>("add_mod_to_curator_draft", {
+      draft,
+      entry,
+      archivePath,
+    });
+  },
+
+  removeAddedModFromCuratorDraft(
+    draft: CuratorDraft,
+    modId: string,
+  ): Promise<CuratorDraft> {
+    return invoke<CuratorDraft>("remove_added_mod_from_curator_draft", {
+      draft,
+      modId,
+    });
   },
 
   exportSquadPack(
