@@ -8,6 +8,7 @@ import {
 import { getModDownloadUrl } from "../lib/modHelpers";
 import { isTauriRuntime, tauriApi } from "../lib/tauri";
 import {
+  applyLocalArchiveIntake,
   buildUpdateQueue,
   cancelUpdateQueueState,
   completeQueueItem,
@@ -1115,16 +1116,86 @@ export const useAppStore = create<AppState>((set, get) => {
       return;
     }
 
+    // Clear any prior queue / watcher before scanning local archives so
+    // pre-queue progress events never trigger stale queue transitions.
+    if (get().updateQueue) {
+      set({ updateQueue: null });
+      if (isTauriRuntime()) {
+        await tauriApi.stopDownloadsWatcher().catch(() => {});
+      }
+    }
+
+    const queuedModIds = built.items.map((item) => item.mod_id);
+    let nextQueue: UpdateQueueState = built;
+    let nextModToOpen: string | null = built.items[0]?.mod_id ?? null;
+    let remainingModIds: string[] = queuedModIds;
+
+    if (isTauriRuntime()) {
+      set({ busyAction: "Checking local archives...", lastError: null });
+      try {
+        const localReport = await tauriApi.ingestExistingLocalArchives(
+          manifest,
+          queuedModIds,
+        );
+        const applied = applyLocalArchiveIntake(built, localReport);
+        nextQueue = applied.queue;
+        nextModToOpen = applied.nextModToOpen;
+        remainingModIds = localReport.remaining_mod_ids;
+
+        if (localReport.ingested.length > 0) {
+          await get().recomputeDiff();
+        }
+
+        for (const failure of localReport.failed) {
+          get().pushToast(
+            "error",
+            `Failed to ingest local archive for ${failure.mod_id}: ${failure.error}`,
+          );
+        }
+
+        if (applied.finished) {
+          set({ updateQueue: nextQueue });
+          if (localReport.ingested.length > 0) {
+            const count = localReport.ingested.length;
+            const noun = count === 1 ? "mod" : "mods";
+            get().pushToast(
+              "success",
+              localReport.failed.length === 0
+                ? `Installed ${count} ${noun} from local archives — no downloads needed.`
+                : `Installed ${count} ${noun} from local archives (${localReport.failed.length} failed).`,
+            );
+          }
+          return;
+        }
+
+        if (localReport.ingested.length > 0) {
+          const count = localReport.ingested.length;
+          const noun = count === 1 ? "mod" : "mods";
+          get().pushToast(
+            "success",
+            `Installed ${count} ${noun} from local archives. ${remainingModIds.length} remaining to download.`,
+          );
+        }
+      } catch (err) {
+        const msg = errorMessage(err);
+        set({ lastError: msg });
+        get().pushToast("error", msg);
+        return;
+      } finally {
+        set({ busyAction: null });
+      }
+    }
+
     let watchedDir: string | null =
       get().settings.downloads_dir_override ?? get().defaultDownloadsDir;
     let watcherActive = false;
     let watcherError: string | null = null;
 
-    if (isTauriRuntime()) {
+    if (isTauriRuntime() && remainingModIds.length > 0) {
       try {
         const status = await tauriApi.startDownloadsWatcher(
           manifest,
-          built.items.map((item) => item.mod_id),
+          remainingModIds,
         );
         watchedDir = status.watched_dir ?? watchedDir;
         watcherActive = status.active;
@@ -1136,16 +1207,15 @@ export const useAppStore = create<AppState>((set, get) => {
     }
 
     const queue: UpdateQueueState = {
-      ...built,
+      ...nextQueue,
       watched_dir: watchedDir,
       watcher_active: watcherActive,
       watcher_error: watcherError,
     };
     set({ updateQueue: queue });
 
-    const firstModId = queue.items[0]?.mod_id;
-    if (firstModId) {
-      await openModDownloadPage(firstModId, manifest);
+    if (nextModToOpen) {
+      await openModDownloadPage(nextModToOpen, manifest);
     }
   },
 

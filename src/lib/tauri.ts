@@ -26,6 +26,7 @@ import {
   type KnownDirectoryTarget,
   type LaunchGameResult,
   type LaunchPreflightReport,
+  type LocalArchiveIntakeReport,
   type MergeRunReport,
   type ModEntry,
   type ModUpdateProgress,
@@ -145,6 +146,16 @@ export const tauriApi = {
 
   getDefaultDownloadsDir(): Promise<string | null> {
     return invoke<string | null>("get_default_downloads_dir");
+  },
+
+  ingestExistingLocalArchives(
+    manifest: SquadPackManifest,
+    queuedModIds: string[],
+  ): Promise<LocalArchiveIntakeReport> {
+    return invoke<LocalArchiveIntakeReport>("ingest_existing_local_archives", {
+      manifest,
+      queuedModIds,
+    });
   },
 
   startDownloadsWatcher(

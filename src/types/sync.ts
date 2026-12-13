@@ -10,6 +10,18 @@ export interface DownloadsWatcherStatus {
   error?: string | null;
 }
 
+export interface LocalArchiveFailure {
+  mod_id: string;
+  archive_path: string;
+  error: string;
+}
+
+export interface LocalArchiveIntakeReport {
+  ingested: IntakeResult[];
+  failed: LocalArchiveFailure[];
+  remaining_mod_ids: string[];
+}
+
 export type DownloadsWatcherEvent =
   | {
       kind: "matched_found";

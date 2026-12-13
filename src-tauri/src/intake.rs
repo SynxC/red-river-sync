@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -12,8 +12,9 @@ use crate::downloader::{
     download_to_archives_with_transport, DownloadError, DownloadTransport, ModUpdateProgress,
     ModUpdateStage, ProgressSink,
 };
+use crate::downloads_watcher::is_supported_archive_path;
 use crate::layout::AppDataLayout;
-use crate::ledger::{DeploymentLedger, LedgerError};
+use crate::ledger::{ledger_io_lock, with_locked_ledger, DeploymentLedger, LedgerError};
 use crate::manifest::{InstallTarget, ModEntry, SquadPackManifest};
 use crate::platform::GameInstall;
 use crate::staging::{sha256_file, stage_archive, StagingError};
@@ -27,6 +28,20 @@ pub struct IntakeResult {
     pub archive_path: PathBuf,
     pub staged_dir: PathBuf,
     pub deployed_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalArchiveFailure {
+    pub mod_id: String,
+    pub archive_path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalArchiveIntakeReport {
+    pub ingested: Vec<IntakeResult>,
+    pub failed: Vec<LocalArchiveFailure>,
+    pub remaining_mod_ids: Vec<String>,
 }
 
 #[derive(Debug, Error)]
@@ -367,6 +382,237 @@ pub async fn download_and_deploy_mod(
                 total_bytes,
                 Some(err.to_string()),
             ));
+            Err(err)
+        }
+    }
+}
+
+/// Scans local archive locations before an **Update Queue** opens any Nexus browser
+/// tabs or starts the `Downloads` watcher:
+///
+/// 1. `layout.archives_dir().join(<expected_sha256>)` (verifying its SHA-256), and
+/// 2. Existing completed `.zip`/`.7z`/`.rar` files in `downloads_dir` (ignoring
+///    `.crdownload`/`.part`/`.tmp` and unreadable/empty files), matched by exact
+///    SHA-256 against all queued **Mod Entries**.
+///
+/// Every local match is immediately staged & deployed (emitting `mod-update-progress`
+/// stages), and `remaining_mod_ids` contains only queued mods that still require
+/// downloading (preserving the original queue order). Refuses while **Vanilla Mode**
+/// is active.
+pub fn ingest_existing_local_archives(
+    manifest: &SquadPackManifest,
+    queued_mod_ids: &[String],
+    downloads_dir: Option<&Path>,
+    install: &GameInstall,
+    layout: &AppDataLayout,
+    sink: &dyn ProgressSink,
+) -> Result<LocalArchiveIntakeReport, IntakeError> {
+    {
+        let _guard = ledger_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let ledger = DeploymentLedger::load(&layout.ledger_path())?;
+        if ledger.vanilla_mode {
+            return Err(IntakeError::VanillaModeActive);
+        }
+    }
+
+    let mut ordered_queued_ids: Vec<String> = Vec::with_capacity(queued_mod_ids.len());
+    let mut seen_ids: HashSet<String> = HashSet::with_capacity(queued_mod_ids.len());
+    for id in queued_mod_ids {
+        if seen_ids.insert(id.clone()) {
+            ordered_queued_ids.push(id.clone());
+        }
+    }
+
+    let mod_by_id: HashMap<&str, &ModEntry> = manifest
+        .mods
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect();
+
+    let queued_entries: Vec<&ModEntry> = ordered_queued_ids
+        .iter()
+        .filter_map(|id| mod_by_id.get(id.as_str()).copied())
+        .collect();
+
+    let mut ingested: Vec<IntakeResult> = Vec::new();
+    let mut failed: Vec<LocalArchiveFailure> = Vec::new();
+    let mut settled_ids: HashSet<String> = HashSet::new();
+
+    // 1. Check Staging Area archives cache (`archives/<expected_sha256>`).
+    let archives_dir = layout.archives_dir();
+    for mod_entry in &queued_entries {
+        let expected_sha = mod_entry.sha256.trim().to_ascii_lowercase();
+        let cached_path = archives_dir.join(&expected_sha);
+        if !cached_path.is_file() {
+            continue;
+        }
+        let hash_matches = sha256_file(&cached_path)
+            .map(|actual| actual == expected_sha)
+            .unwrap_or(false);
+        if !hash_matches {
+            continue;
+        }
+
+        match ingest_matched_local_archive(&cached_path, &expected_sha, mod_entry, install, layout, sink) {
+            Ok(result) => {
+                settled_ids.insert(mod_entry.id.clone());
+                ingested.push(result);
+            }
+            Err(IntakeError::VanillaModeActive) => return Err(IntakeError::VanillaModeActive),
+            Err(err) => {
+                settled_ids.insert(mod_entry.id.clone());
+                failed.push(LocalArchiveFailure {
+                    mod_id: mod_entry.id.clone(),
+                    archive_path: cached_path.to_string_lossy().into_owned(),
+                    error: err.to_string(),
+                });
+            }
+        }
+    }
+
+    // 2. Scan existing completed archives in the resolved Downloads directory.
+    let mut pending_by_sha: HashMap<String, Vec<&ModEntry>> = HashMap::new();
+    for mod_entry in &queued_entries {
+        if settled_ids.contains(&mod_entry.id) {
+            continue;
+        }
+        let expected_sha = mod_entry.sha256.trim().to_ascii_lowercase();
+        pending_by_sha.entry(expected_sha).or_default().push(*mod_entry);
+    }
+
+    if !pending_by_sha.is_empty() {
+        if let Some(dir) = downloads_dir.filter(|d| d.is_dir()) {
+            if let Ok(entries) = fs::read_dir(dir) {
+                let mut candidate_paths: Vec<PathBuf> = entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let path = entry.path();
+                        if !is_supported_archive_path(&path) {
+                            return None;
+                        }
+                        let meta = entry.metadata().ok()?;
+                        if meta.is_file() && meta.len() > 0 {
+                            Some(path)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                candidate_paths.sort();
+
+                for path in candidate_paths {
+                    if pending_by_sha.is_empty() {
+                        break;
+                    }
+                    let actual_sha = match sha256_file(&path) {
+                        Ok(hash) => hash,
+                        Err(_) => continue,
+                    };
+                    let Some(matched_entries) = pending_by_sha.remove(&actual_sha) else {
+                        continue;
+                    };
+
+                    for mod_entry in matched_entries {
+                        match ingest_matched_local_archive(
+                            &path,
+                            &actual_sha,
+                            mod_entry,
+                            install,
+                            layout,
+                            sink,
+                        ) {
+                            Ok(result) => {
+                                settled_ids.insert(mod_entry.id.clone());
+                                ingested.push(result);
+                            }
+                            Err(IntakeError::VanillaModeActive) => {
+                                return Err(IntakeError::VanillaModeActive);
+                            }
+                            Err(err) => {
+                                settled_ids.insert(mod_entry.id.clone());
+                                failed.push(LocalArchiveFailure {
+                                    mod_id: mod_entry.id.clone(),
+                                    archive_path: path.to_string_lossy().into_owned(),
+                                    error: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let remaining_mod_ids = ordered_queued_ids
+        .into_iter()
+        .filter(|id| !settled_ids.contains(id))
+        .collect();
+
+    Ok(LocalArchiveIntakeReport {
+        ingested,
+        failed,
+        remaining_mod_ids,
+    })
+}
+
+fn ingest_matched_local_archive(
+    archive_path: &Path,
+    actual_sha256: &str,
+    mod_entry: &ModEntry,
+    install: &GameInstall,
+    layout: &AppDataLayout,
+    sink: &dyn ProgressSink,
+) -> Result<IntakeResult, IntakeError> {
+    let file_size = fs::metadata(archive_path).map(|m| m.len()).unwrap_or(0);
+    sink.emit(ModUpdateProgress::new(
+        &mod_entry.id,
+        ModUpdateStage::Verifying,
+        file_size,
+        Some(file_size),
+        None,
+    ));
+
+    let result = with_locked_ledger(&layout.ledger_path(), |ledger| {
+        stage_and_deploy_mod_with_progress(
+            archive_path,
+            actual_sha256,
+            mod_entry,
+            install,
+            layout,
+            ledger,
+            |stage| {
+                sink.emit(ModUpdateProgress::new(
+                    &mod_entry.id,
+                    stage,
+                    file_size,
+                    Some(file_size),
+                    None,
+                ));
+            },
+        )
+    });
+
+    match result {
+        Ok(intake_result) => {
+            sink.emit(ModUpdateProgress::new(
+                &mod_entry.id,
+                ModUpdateStage::Done,
+                file_size,
+                Some(file_size),
+                None,
+            ));
+            Ok(intake_result)
+        }
+        Err(err) => {
+            if !matches!(err, IntakeError::VanillaModeActive) {
+                sink.emit(ModUpdateProgress::new(
+                    &mod_entry.id,
+                    ModUpdateStage::Failed,
+                    file_size,
+                    Some(file_size),
+                    Some(err.to_string()),
+                ));
+            }
             Err(err)
         }
     }

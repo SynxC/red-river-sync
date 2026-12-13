@@ -31,7 +31,9 @@ use crate::downloads_watcher::{
 };
 use crate::github::GitHubFetcher;
 use crate::intake::{
-    download_and_deploy_mod, ingest_dropped_archive_with_progress, IntakeResult,
+    download_and_deploy_mod, ingest_dropped_archive_with_progress,
+    ingest_existing_local_archives as run_ingest_existing_local_archives, IntakeResult,
+    LocalArchiveIntakeReport,
 };
 use crate::launch::{
     evaluate_launch_preflight, launch_game as platform_launch_game, LaunchGameResult,
@@ -673,6 +675,34 @@ pub fn get_default_downloads_dir(app: AppHandle) -> Option<String> {
         .download_dir()
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn ingest_existing_local_archives(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+    queued_mod_ids: Vec<String>,
+) -> Result<LocalArchiveIntakeReport, String> {
+    let ctx = load_command_context(&app)?;
+    let os_downloads = app.path().download_dir().ok();
+    let downloads_dir = resolve_downloads_dir(
+        ctx.settings.downloads_dir_override.as_deref(),
+        os_downloads,
+    );
+
+    tokio::task::spawn_blocking(move || {
+        run_ingest_existing_local_archives(
+            &manifest,
+            &queued_mod_ids,
+            downloads_dir.as_deref(),
+            &ctx.install,
+            &ctx.layout,
+            &app,
+        )
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("local archive scan task failed: {err}"))?
 }
 
 #[tauri::command]
