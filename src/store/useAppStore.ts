@@ -4,6 +4,7 @@ import {
   createCuratorDraft,
   isDraftPublishedOnRemote,
   resolveActiveManifest,
+  updateDraftModFlags,
 } from "../lib/curatorDraft";
 import { getModDownloadUrl } from "../lib/modHelpers";
 import { isTauriRuntime, tauriApi } from "../lib/tauri";
@@ -147,6 +148,10 @@ interface AppState {
   manifest: SquadPackManifest | null;
   syncReport: SyncReport | null;
   installedMods: Record<string, DeployedMod>;
+  locallyDisabledMods: string[];
+  togglingModId: string | null;
+  cleaningDisabledMods: boolean;
+  updatingDraftFlagsModId: string | null;
   expectedMergeFingerprint: string | null;
   modsTxt: ModsTxtSnapshot | null;
   modUpdateProgress: Record<string, ModUpdateProgress>;
@@ -210,6 +215,8 @@ interface AppState {
   syncUe4ss: () => Promise<void>;
   runMerger: () => Promise<void>;
   toggleVanillaMode: () => Promise<void>;
+  setLocalModEnabled: (modId: string, enabled: boolean) => Promise<void>;
+  cleanupDisabledMods: () => Promise<void>;
   confirmQuarantine: () => Promise<void>;
   restoreQuarantinedFiles: () => Promise<void>;
   scanExistingMods: () => Promise<void>;
@@ -253,6 +260,10 @@ interface AppState {
     archivePath: string,
   ) => Promise<ApplyModUpdateOutcome | null>;
   removeAddedModFromCuratorDraft: (modId: string) => Promise<boolean>;
+  updateCuratorDraftModFlags: (
+    modId: string,
+    patch: { enabled?: boolean; optional?: boolean },
+  ) => Promise<void>;
   clearCuratorLayoutMismatch: (modId: string) => void;
   discardCuratorDraft: () => Promise<void>;
   dismissStaleDraftWarning: () => void;
@@ -340,6 +351,10 @@ export const useAppStore = create<AppState>((set, get) => {
   manifest: null,
   syncReport: null,
   installedMods: {},
+  locallyDisabledMods: [],
+  togglingModId: null,
+  cleaningDisabledMods: false,
+  updatingDraftFlagsModId: null,
   expectedMergeFingerprint: null,
   modsTxt: null,
   modUpdateProgress: {},
@@ -554,6 +569,7 @@ export const useAppStore = create<AppState>((set, get) => {
         manifest: activeManifest,
         syncReport: snapshot.report,
         installedMods: snapshot.installed_mods,
+        locallyDisabledMods: snapshot.locally_disabled_mods ?? [],
         expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
         vanillaMode: snapshot.report.vanilla_mode,
         ...postSync,
@@ -617,6 +633,7 @@ export const useAppStore = create<AppState>((set, get) => {
         manifest: activeManifest,
         syncReport: snapshot.report,
         installedMods: snapshot.installed_mods,
+        locallyDisabledMods: snapshot.locally_disabled_mods ?? [],
         expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
         vanillaMode: snapshot.report.vanilla_mode,
         directoryStatus,
@@ -653,6 +670,7 @@ export const useAppStore = create<AppState>((set, get) => {
       set({
         syncReport: snapshot.report,
         installedMods: snapshot.installed_mods,
+        locallyDisabledMods: snapshot.locally_disabled_mods ?? [],
         expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
         vanillaMode: snapshot.report.vanilla_mode,
         ...postSync,
@@ -790,6 +808,102 @@ export const useAppStore = create<AppState>((set, get) => {
       get().pushToast("error", msg);
     } finally {
       set({ busyAction: null });
+    }
+  },
+
+  setLocalModEnabled: async (modId, enabled) => {
+    const manifest = get().manifest;
+    if (!manifest || !isTauriRuntime()) return;
+    if (get().vanillaMode) {
+      get().pushToast(
+        "warning",
+        "Disable Vanilla Mode before toggling individual mods.",
+      );
+      return;
+    }
+    const modEntry = manifest.mods.find((m) => m.id === modId);
+    const modLabel = modEntry?.name ?? modId;
+
+    set({ togglingModId: modId, lastError: null });
+    try {
+      const report = await tauriApi.setLocalModEnabled(
+        manifest,
+        modId,
+        enabled,
+      );
+      await get().recomputeDiff();
+      await get().refreshModsTxt(false);
+
+      if (report.status === "disabled") {
+        const mergeNote = report.cleared_merge_fingerprint
+          ? " Re-run IRR Mod Merger to update merged assets."
+          : "";
+        get().pushToast(
+          modEntry?.optional ? "info" : "warning",
+          `${modLabel} disabled locally (Staging Area kept intact).${mergeNote}`,
+        );
+      } else if (report.status === "restored_from_staging") {
+        get().pushToast(
+          "success",
+          `${modLabel} re-enabled from Staging Area (${report.files_affected.length} file${report.files_affected.length === 1 ? "" : "s"}).`,
+        );
+      } else if (report.status === "restored_from_archive") {
+        get().pushToast(
+          "success",
+          `${modLabel} re-enabled from cached archive (${report.files_affected.length} file${report.files_affected.length === 1 ? "" : "s"}).`,
+        );
+      } else if (report.status === "needs_install") {
+        get().pushToast(
+          "info",
+          `${modLabel} re-enabled — download from Sync View to install.`,
+        );
+      }
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ togglingModId: null });
+    }
+  },
+
+  cleanupDisabledMods: async () => {
+    const manifest = get().manifest;
+    if (!manifest || !isTauriRuntime()) return;
+    if (get().vanillaMode) {
+      get().pushToast(
+        "warning",
+        "Disable Vanilla Mode before cleaning up disabled mods.",
+      );
+      return;
+    }
+
+    set({
+      cleaningDisabledMods: true,
+      busyAction: "Cleaning up Curator-disabled mods...",
+      lastError: null,
+    });
+    try {
+      const report = await tauriApi.cleanupDisabledMods(manifest);
+      await get().recomputeDiff();
+      await Promise.all([
+        get().refreshModsTxt(false),
+        get().refreshDirectoryStatus(),
+      ]);
+      const modCount = report.cleaned_mod_ids.length;
+      const fileCount = report.removed_files.length;
+      get().pushToast(
+        "success",
+        modCount > 0
+          ? `Cleaned ${modCount} Curator-disabled mod${modCount === 1 ? "" : "s"} (${fileCount} file${fileCount === 1 ? "" : "s"} removed).`
+          : "No stale Curator-disabled mod files found.",
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ cleaningDisabledMods: false, busyAction: null });
     }
   },
 
@@ -1827,6 +1941,40 @@ export const useAppStore = create<AppState>((set, get) => {
     const remote = get().remoteManifest;
     if (!remote) return null;
     return createCuratorDraft(remote);
+  },
+
+  updateCuratorDraftModFlags: async (modId, patch) => {
+    const draft = get().ensureCuratorDraft();
+    if (!draft) {
+      get().pushToast(
+        "warning",
+        "Load a Squad Pack manifest before editing Curator Draft flags.",
+      );
+      return;
+    }
+
+    const nextDraft = updateDraftModFlags(draft, modId, patch);
+    set({ updatingDraftFlagsModId: modId, lastError: null });
+    try {
+      const savedDraft = isTauriRuntime()
+        ? await tauriApi.saveCuratorDraft(nextDraft)
+        : nextDraft;
+      set({
+        curatorDraft: savedDraft,
+        manifest: resolveActiveManifest(
+          get().settings.curator_mode,
+          get().remoteManifest,
+          savedDraft,
+        ),
+      });
+      await get().recomputeDiff();
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ updatingDraftFlagsModId: null });
+    }
   },
 
   exportSquadPack: async (request) => {

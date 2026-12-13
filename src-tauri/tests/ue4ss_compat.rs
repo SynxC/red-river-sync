@@ -58,6 +58,7 @@ fn make_mod(
         author: "Curator".to_string(),
         version: "1.0.0".to_string(),
         enabled,
+        optional: false,
         load_order: 10,
         requires_merge: false,
         source: ModSource::Nexus {

@@ -40,6 +40,7 @@ export interface SquadPackSyncSnapshot {
   manifest: SquadPackManifest;
   report: SyncReport;
   installed_mods: Record<string, DeployedMod>;
+  locally_disabled_mods: string[];
   expected_merge_fingerprint: string | null;
 }
 

@@ -297,6 +297,8 @@ where
         }
     }
 
+    ledger.locally_disabled_mods.remove(&mod_entry.id);
+    ledger.disabled_mod_files.remove(&mod_entry.id);
     ledger.record_mod(&mod_entry.id, &mod_entry.version, &normalized_sha);
 
     Ok(IntakeResult {
@@ -618,7 +620,7 @@ fn ingest_matched_local_archive(
     }
 }
 
-fn derive_lua_mod_folder_name(from: &str, fallback_mod_id: &str) -> String {
+pub(crate) fn derive_lua_mod_folder_name(from: &str, fallback_mod_id: &str) -> String {
     let normalized = from.replace('\\', "/");
     let last_normal = Path::new(&normalized)
         .components()

@@ -8,6 +8,7 @@ use crate::platform::{current_platform, GamePlatform, PlatformError, INCURSION_R
 pub enum LaunchWarningKind {
     MissingMods,
     OutdatedMods,
+    RequiredModsDisabled,
     ConfigDrift,
     MergeRequired,
     BuildMismatch,
@@ -125,6 +126,21 @@ pub fn evaluate_launch_preflight(
             detail: format!(
                 "Version or hash mismatch: {}.",
                 summarize_names(&names, 3)
+            ),
+        });
+    }
+
+    if !report.locally_disabled_required_mods.is_empty() {
+        let count = report.locally_disabled_required_mods.len();
+        warnings.push(LaunchWarning {
+            kind: LaunchWarningKind::RequiredModsDisabled,
+            title: format!(
+                "{count} required Mod {} disabled locally",
+                if count == 1 { "Entry" } else { "Entries" }
+            ),
+            detail: format!(
+                "Turned off locally (required for co-op): {}. Re-enable before joining squad co-op, or click Launch Anyway for solo play.",
+                summarize_names(&report.locally_disabled_required_mods, 3)
             ),
         });
     }

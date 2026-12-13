@@ -14,6 +14,7 @@ pub mod layout;
 pub mod ledger;
 pub mod manifest;
 pub mod merger;
+pub mod mod_toggle;
 pub mod mods_txt;
 pub mod nexus;
 pub mod nxm;
@@ -175,6 +176,8 @@ pub fn run() {
             commands::read_mods_txt,
             commands::get_vanilla_mode,
             commands::set_vanilla_mode,
+            commands::set_local_mod_enabled,
+            commands::cleanup_disabled_mods,
             commands::clear_archive_cache,
             commands::reset_mod_tracking,
             commands::open_external_url,

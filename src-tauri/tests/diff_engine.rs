@@ -54,6 +54,7 @@ fn sample_manifest() -> SquadPackManifest {
                 author: "AuthorA".to_string(),
                 version: "1.4.2".to_string(),
                 enabled: true,
+                optional: false,
                 load_order: 10,
                 requires_merge: true,
                 source: ModSource::Nexus {
@@ -82,6 +83,7 @@ fn sample_manifest() -> SquadPackManifest {
                 author: "AuthorB".to_string(),
                 version: "0.9.0".to_string(),
                 enabled: true,
+                optional: false,
                 load_order: 20,
                 requires_merge: false,
                 source: ModSource::Direct {
@@ -108,6 +110,7 @@ fn sample_manifest() -> SquadPackManifest {
                 author: "AuthorC".to_string(),
                 version: "0.1.0".to_string(),
                 enabled: false,
+                optional: false,
                 load_order: 30,
                 requires_merge: false,
                 source: ModSource::Direct {
@@ -394,6 +397,75 @@ fn table_driven_diff_states() {
                         expected_sha256: HASH_UE4SS.to_string(),
                     }
                 );
+            },
+        },
+        Case {
+            name: "optional mod disabled locally stays clean and skips missing/outdated/config drift",
+            setup: |manifest, ledger, local| {
+                manifest.mods[0].optional = true;
+                manifest.mods[0].requires_merge = false;
+                ledger.mods.remove("tactical-ai");
+                ledger.locally_disabled_mods.insert("tactical-ai".to_string());
+                // Even if its always_sync config is absent on disk, no config drift should fire.
+                local.config_hashes.remove(CFG_ALWAYS_PATH);
+            },
+            expected_fp: Some("fp-v1"),
+            assert_report: |r| {
+                assert!(r.is_clean, "optional locally disabled mod must keep is_clean=true");
+                assert!(r.missing_mods.is_empty());
+                assert!(r.outdated_mods.is_empty());
+                assert!(r.config_drifts.is_empty());
+                assert!(r.locally_disabled_required_mods.is_empty());
+                assert_eq!(r.locally_disabled_optional_mods, vec!["tactical-ai"]);
+            },
+        },
+        Case {
+            name: "required mod disabled locally marks not clean without double-counting missing",
+            setup: |manifest, ledger, local| {
+                manifest.mods[0].optional = false;
+                manifest.mods[0].requires_merge = false;
+                ledger.mods.remove("tactical-ai");
+                ledger.locally_disabled_mods.insert("tactical-ai".to_string());
+                local.config_hashes.remove(CFG_ALWAYS_PATH);
+            },
+            expected_fp: Some("fp-v1"),
+            assert_report: |r| {
+                assert!(!r.is_clean);
+                assert!(r.missing_mods.is_empty());
+                assert!(r.outdated_mods.is_empty());
+                assert!(r.config_drifts.is_empty());
+                assert_eq!(r.locally_disabled_required_mods, vec!["tactical-ai"]);
+                assert!(r.locally_disabled_optional_mods.is_empty());
+            },
+        },
+        Case {
+            name: "curator-disabled mod with leftover ledger-owned files populates disabled_mods_to_clean",
+            setup: |_, ledger, _| {
+                ledger.record_file(
+                    "Content/Paks/DisabledOpt_P.pak",
+                    DeployedFile::new("disabled-optional", HASH_MOD_B),
+                );
+            },
+            expected_fp: Some("fp-v1"),
+            assert_report: |r| {
+                assert!(!r.is_clean);
+                assert_eq!(r.disabled_mods_to_clean, vec!["disabled-optional"]);
+            },
+        },
+        Case {
+            name: "only optional merge input locally disabled with merger not required needs no merge",
+            setup: |manifest, ledger, _| {
+                manifest.irr_mod_merger.required = false;
+                manifest.mods[0].optional = true;
+                manifest.mods[0].requires_merge = true;
+                manifest.mods[1].requires_merge = false;
+                ledger.merge_fingerprint = None;
+                ledger.locally_disabled_mods.insert("tactical-ai".to_string());
+            },
+            expected_fp: None,
+            assert_report: |r| {
+                assert!(!r.merge_required);
+                assert!(r.is_clean);
             },
         },
     ];

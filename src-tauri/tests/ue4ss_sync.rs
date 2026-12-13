@@ -398,6 +398,7 @@ async fn incompatible_manifest_blocks_sync_ue4ss_listing_conflicting_mods() {
             author: "Modder".to_string(),
             version: "1.0.0".to_string(),
             enabled: true,
+            optional: false,
             load_order: 10,
             requires_merge: false,
             source: ModSource::Direct {

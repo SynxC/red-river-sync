@@ -606,6 +606,8 @@ pub fn adopt_existing_mods(
             }
         }
 
+        ledger.locally_disabled_mods.remove(&mod_entry.id);
+        ledger.disabled_mod_files.remove(&mod_entry.id);
         ledger.record_mod(
             &mod_entry.id,
             &mod_entry.version,

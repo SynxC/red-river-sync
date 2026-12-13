@@ -53,8 +53,13 @@ use crate::ledger::{
 };
 use crate::manifest::{ModEntry, SquadPackManifest};
 use crate::merger::{
-    compute_merge_fingerprint, default_dotnet_detector, default_merger_exe_fallback,
+    compute_merge_fingerprint_excluding, default_dotnet_detector, default_merger_exe_fallback,
     default_merger_runner, run_irr_mod_merger, DotnetRuntimeStatus, MergeRunReport,
+};
+use crate::mod_toggle::{
+    cleanup_disabled_mods as run_cleanup_disabled_mods,
+    set_local_mod_enabled as run_set_local_mod_enabled, CleanDisabledModsReport,
+    LocalModToggleReport,
 };
 use crate::mods_txt::{discover_ue4ss_mods, Ue4ssDiscoveredMod};
 use crate::nexus::{NexusClient, NexusModFile, NexusModInfo, NexusRateLimits, NexusUserValidation};
@@ -135,6 +140,8 @@ pub struct SquadPackSyncSnapshot {
     pub manifest: SquadPackManifest,
     pub report: SyncReport,
     pub installed_mods: BTreeMap<String, DeployedMod>,
+    #[serde(default)]
+    pub locally_disabled_mods: Vec<String>,
     pub expected_merge_fingerprint: Option<String>,
 }
 
@@ -208,7 +215,8 @@ pub fn build_sync_snapshot(
     ledger: &DeploymentLedger,
     install: &GameInstall,
 ) -> Result<SquadPackSyncSnapshot, String> {
-    let expected_merge_fingerprint = compute_merge_fingerprint(&manifest);
+    let expected_merge_fingerprint =
+        compute_merge_fingerprint_excluding(&manifest, &ledger.locally_disabled_mods);
     let report = diff_against_game_install(
         &manifest,
         ledger,
@@ -221,6 +229,7 @@ pub fn build_sync_snapshot(
         manifest,
         report,
         installed_mods: ledger.mods.clone(),
+        locally_disabled_mods: ledger.locally_disabled_mods.iter().cloned().collect(),
         expected_merge_fingerprint,
     })
 }
@@ -609,6 +618,9 @@ pub async fn sync_configs(
     let mut skipped_paths = Vec::new();
 
     for mod_entry in manifest.mods.iter().filter(|m| m.enabled) {
+        if ledger.locally_disabled_mods.contains(&mod_entry.id) {
+            continue;
+        }
         for cfg in &mod_entry.configs {
             let bytes = if let Some(ref fetcher) = fetcher {
                 fetcher
@@ -660,7 +672,7 @@ pub async fn sync_configs(
         .save_atomic(&ctx.layout.ledger_path())
         .map_err(|err| err.to_string())?;
 
-    let expected_fp = compute_merge_fingerprint(&manifest);
+    let expected_fp = compute_merge_fingerprint_excluding(&manifest, &ledger.locally_disabled_mods);
     let report =
         diff_against_game_install(&manifest, &ledger, &ctx.install, expected_fp.as_deref())
             .map_err(|err| err.to_string())?;
@@ -1080,6 +1092,47 @@ pub fn reset_mod_tracking(app: AppHandle) -> Result<ResetModTrackingReport, Stri
 }
 
 #[tauri::command]
+pub async fn set_local_mod_enabled(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+    mod_id: String,
+    enabled: bool,
+) -> Result<LocalModToggleReport, String> {
+    let ctx = load_command_context(&app)?;
+    tokio::task::spawn_blocking(move || {
+        with_locked_ledger(&ctx.layout.ledger_path(), |ledger| {
+            run_set_local_mod_enabled(
+                &manifest,
+                &mod_id,
+                enabled,
+                &ctx.install,
+                &ctx.layout,
+                ledger,
+            )
+        })
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("local mod toggle task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn cleanup_disabled_mods(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+) -> Result<CleanDisabledModsReport, String> {
+    let ctx = load_command_context(&app)?;
+    tokio::task::spawn_blocking(move || {
+        with_locked_ledger(&ctx.layout.ledger_path(), |ledger| {
+            run_cleanup_disabled_mods(&manifest, &ctx.install, ledger)
+        })
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("disabled mods cleanup task failed: {err}"))?
+}
+
+#[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
     let parsed = validate_external_url(&url)?;
     platform_open_url(parsed.as_str()).map_err(|err| format!("failed to open URL: {err}"))
@@ -1387,7 +1440,7 @@ pub fn check_launch_preflight(
     let settings = AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
     let install = resolve_install_for_settings(&settings)?;
     let ledger = load_and_prepare_ledger(&install, &layout, Some(&manifest))?;
-    let expected_fp = compute_merge_fingerprint(&manifest);
+    let expected_fp = compute_merge_fingerprint_excluding(&manifest, &ledger.locally_disabled_mods);
     let report =
         diff_against_game_install(&manifest, &ledger, &install, expected_fp.as_deref())
             .map_err(|err| err.to_string())?;

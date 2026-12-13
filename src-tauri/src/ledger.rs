@@ -115,6 +115,14 @@ pub struct DeploymentLedger {
     /// Map of forward-slash normalized paths relative to `GameInstall.project_dir`
     /// to their deployment metadata.
     pub files: BTreeMap<String, DeployedFile>,
+    /// Mod IDs that the player has toggled off locally. Active files are removed
+    /// from disk and `files` while `staged/` remains intact.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub locally_disabled_mods: BTreeSet<String>,
+    /// Per-mod snapshot of previously deployed files for locally disabled mods so
+    /// toggling back on restores both archive-installed and adopted mods cleanly.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub disabled_mod_files: BTreeMap<String, BTreeMap<String, DeployedFile>>,
 }
 
 impl Default for DeploymentLedger {
@@ -125,6 +133,8 @@ impl Default for DeploymentLedger {
             merge_fingerprint: None,
             mods: BTreeMap::new(),
             files: BTreeMap::new(),
+            locally_disabled_mods: BTreeSet::new(),
+            disabled_mod_files: BTreeMap::new(),
         }
     }
 }

@@ -142,3 +142,49 @@ fn with_locked_ledger_if_changed_skips_write_when_unchanged_and_persists_when_ch
     let reloaded = DeploymentLedger::load(&ledger_path).unwrap();
     assert!(reloaded.contains_rel_path("Content/Paks/Mod_P.pak"));
 }
+
+#[test]
+fn locally_disabled_mods_and_disabled_mod_files_round_trip_and_default_empty() {
+    let temp = TempDir::new().unwrap();
+    let legacy_path = temp.path().join("legacy.json");
+    fs::write(
+        &legacy_path,
+        r#"{
+            "schema_version": 1,
+            "vanilla_mode": false,
+            "merge_fingerprint": null,
+            "mods": {},
+            "files": {}
+        }"#,
+    )
+    .unwrap();
+    let legacy = DeploymentLedger::load(&legacy_path).unwrap();
+    assert!(legacy.locally_disabled_mods.is_empty());
+    assert!(legacy.disabled_mod_files.is_empty());
+
+    let ledger_path = temp.path().join("ledger.json");
+    let mut ledger = DeploymentLedger::default();
+    ledger.locally_disabled_mods.insert("reshade-lite".to_string());
+    let mut snapshot = std::collections::BTreeMap::new();
+    snapshot.insert(
+        "Content/Paks/Reshade_P.pak".to_string(),
+        DeployedFile {
+            mod_id: "reshade-lite".to_string(),
+            sha256: "a".repeat(64),
+            source_path: Some("staged/reshade-lite/1.0.0/Reshade_P.pak".to_string()),
+            shared: false,
+        },
+    );
+    ledger
+        .disabled_mod_files
+        .insert("reshade-lite".to_string(), snapshot);
+    ledger.save_atomic(&ledger_path).unwrap();
+
+    let reloaded = DeploymentLedger::load(&ledger_path).unwrap();
+    assert!(reloaded.locally_disabled_mods.contains("reshade-lite"));
+    assert!(reloaded
+        .disabled_mod_files
+        .get("reshade-lite")
+        .unwrap()
+        .contains_key("Content/Paks/Reshade_P.pak"));
+}

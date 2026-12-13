@@ -12,6 +12,7 @@ import {
   PackageCheck,
   RefreshCw,
   Settings as SettingsIcon,
+  SlidersHorizontal,
   UploadCloud,
   X,
   XCircle,
@@ -88,6 +89,7 @@ export function CuratorView() {
   const exportingSquadPack = useAppStore((s) => s.exportingSquadPack);
   const lastPublishReport = useAppStore((s) => s.lastPublishReport);
   const publishingSquadPack = useAppStore((s) => s.publishingSquadPack);
+  const updatingDraftFlagsModId = useAppStore((s) => s.updatingDraftFlagsModId);
 
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const checkCuratorUpdates = useAppStore((s) => s.checkCuratorUpdates);
@@ -106,6 +108,9 @@ export function CuratorView() {
   const exportSquadPack = useAppStore((s) => s.exportSquadPack);
   const publishSquadPackToGitHub = useAppStore(
     (s) => s.publishSquadPackToGitHub,
+  );
+  const updateCuratorDraftModFlags = useAppStore(
+    (s) => s.updateCuratorDraftModFlags,
   );
   const openExternal = useAppStore((s) => s.openExternal);
 
@@ -823,6 +828,112 @@ export function CuratorView() {
       {/* Section 2: Add Mod Entry (C3) */}
       <CuratorAddModCard />
 
+      {/* Section 2.5: Pack-Wide Mod Toggles (R5) */}
+      <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-6 space-y-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-sky-400" />
+            <h2 className="text-sm font-semibold text-white">
+              Squad Pack Mod Toggles
+            </h2>
+          </div>
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Control which Mod Entries are enabled pack-wide and mark client-side
+            mods as <span className="text-sky-300">Optional</span> so players can
+            toggle them off locally without triggering a co-op launch warning.
+            Changes are saved to your Curator Draft until published.
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-white/[0.06] bg-black/25 divide-y divide-white/[0.05] overflow-hidden">
+          {[...manifest.mods]
+            .sort((a, b) => a.load_order - b.load_order)
+            .map((mod) => {
+              const isSaving = updatingDraftFlagsModId === mod.id;
+              return (
+                <div
+                  key={mod.id}
+                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-mono-tech text-[10px] text-zinc-500">
+                      #{mod.load_order}
+                    </span>
+                    <span
+                      className={`font-medium truncate ${
+                        mod.enabled ? "text-zinc-100" : "text-zinc-500 line-through"
+                      }`}
+                    >
+                      {mod.name}
+                    </span>
+                    <span className="font-mono-tech text-[11px] text-zinc-500">
+                      v{mod.version}
+                    </span>
+                    {mod.optional && (
+                      <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/25 text-sky-300 text-[10px] font-medium">
+                        Optional
+                      </span>
+                    )}
+                    {!mod.enabled && (
+                      <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400 text-[10px]">
+                        Disabled in Pack
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4 shrink-0">
+                    <label className="inline-flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(mod.optional)}
+                        disabled={updatingDraftFlagsModId !== null}
+                        onChange={(e) =>
+                          void updateCuratorDraftModFlags(mod.id, {
+                            optional: e.target.checked,
+                          })
+                        }
+                        className="rounded border-white/20 bg-white/5"
+                      />
+                      <span>Optional</span>
+                    </label>
+
+                    <div className="inline-flex items-center gap-2">
+                      <span className="text-[11px] text-zinc-400">
+                        {mod.enabled ? "Enabled" : "Disabled"}
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={mod.enabled}
+                        aria-label={`Toggle ${mod.name} pack-wide`}
+                        disabled={updatingDraftFlagsModId !== null}
+                        onClick={() =>
+                          void updateCuratorDraftModFlags(mod.id, {
+                            enabled: !mod.enabled,
+                          })
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition cursor-pointer disabled:opacity-40 ${
+                          mod.enabled
+                            ? "border-emerald-400/40 bg-emerald-500/30"
+                            : "border-white/10 bg-zinc-800"
+                        } ${isSaving ? "animate-pulse" : ""}`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full transition ${
+                            mod.enabled
+                              ? "translate-x-4 bg-emerald-300"
+                              : "translate-x-0.5 bg-zinc-400"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+        </div>
+      </section>
+
       {/* Section 3: Publish & Export Squad Pack */}
       <form
         onSubmit={(e) => void handleExportSubmit(e)}
@@ -905,6 +1016,12 @@ export function CuratorView() {
                 <span className="px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-400/30 text-violet-200">
                   {draftSummary.added.length} added
                 </span>
+                {draftSummary.toggled.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/30 text-sky-200">
+                    {draftSummary.toggled.length} flag change
+                    {draftSummary.toggled.length === 1 ? "" : "s"}
+                  </span>
+                )}
                 <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-zinc-300">
                   {draftSummary.syncedConfigCount} synced config
                   {draftSummary.syncedConfigCount === 1 ? "" : "s"}
@@ -958,6 +1075,42 @@ export function CuratorView() {
                       </span>
                     </div>
                   ))}
+                </div>
+              </div>
+            )}
+
+            {draftSummary.toggled.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-medium">
+                  Pack Flag Changes
+                </div>
+                <div className="rounded-lg bg-black/25 border border-white/[0.06] divide-y divide-white/[0.05]">
+                  {draftSummary.toggled.map((t) => {
+                    const parts: string[] = [];
+                    if (t.enabled_changed) {
+                      parts.push(
+                        `${t.enabled_changed.from ? "Enabled" : "Disabled"} → ${t.enabled_changed.to ? "Enabled" : "Disabled"}`,
+                      );
+                    }
+                    if (t.optional_changed) {
+                      parts.push(
+                        `${t.optional_changed.from ? "Optional" : "Required"} → ${t.optional_changed.to ? "Optional" : "Required"}`,
+                      );
+                    }
+                    return (
+                      <div
+                        key={t.mod_id}
+                        className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <span className="text-zinc-200 font-medium">
+                          {t.name}
+                        </span>
+                        <span className="font-mono-tech text-[11px] text-sky-300">
+                          {parts.join(" · ")}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

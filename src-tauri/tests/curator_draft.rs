@@ -32,6 +32,7 @@ fn sample_manifest(version: &str) -> SquadPackManifest {
             author: "Modder".to_string(),
             version: "1.0.0".to_string(),
             enabled: true,
+            optional: false,
             load_order: 10,
             requires_merge: false,
             source: ModSource::Nexus {

@@ -14,6 +14,7 @@ import {
   slugifyModId,
   suggestNextPackVersion,
   summarizeDraftChanges,
+  updateDraftModFlags,
 } from "../src/lib/curatorDraft.ts";
 import type { ModEntry, SquadPackManifest } from "../src/types/manifest.ts";
 
@@ -305,5 +306,56 @@ describe("GitHub Publish helpers (R4)", () => {
 
     const busy = getGitHubPublishReadiness({ ...base, busy: true });
     assert.equal(busy.canPublish, false);
+  });
+});
+
+describe("Curator Draft Mod Flag Toggles (R5)", () => {
+  it("updateDraftModFlags toggles enabled and optional cleanly and clears exported_pack_version", () => {
+    const base = makeManifest("1.0.0", [
+      makeMod("mod-a", "1.0.0", 101),
+      makeMod("mod-b", "1.0.0", 102),
+    ]);
+    const draft = {
+      ...createCuratorDraft(base),
+      exported_pack_version: "1.0.1",
+    };
+
+    const disabledDraft = updateDraftModFlags(draft, "mod-a", {
+      enabled: false,
+    });
+    assert.equal(disabledDraft.exported_pack_version, undefined);
+    assert.equal(disabledDraft.manifest.mods[0].enabled, false);
+    assert.equal(disabledDraft.manifest.mods[1].enabled, true);
+
+    const optionalDraft = updateDraftModFlags(disabledDraft, "mod-b", {
+      optional: true,
+    });
+    assert.equal(optionalDraft.manifest.mods[1].optional, true);
+
+    const summary = summarizeDraftChanges(base, optionalDraft.manifest);
+    assert.deepEqual(summary.toggled, [
+      {
+        mod_id: "mod-a",
+        name: "mod-a",
+        enabled_changed: { from: true, to: false },
+      },
+      {
+        mod_id: "mod-b",
+        name: "mod-b",
+        optional_changed: { from: false, to: true },
+      },
+    ]);
+
+    // Toggling optional back to false omits the key (matches Rust skip_serializing_if)
+    const revertedOptional = updateDraftModFlags(optionalDraft, "mod-b", {
+      optional: false,
+    });
+    assert.equal("optional" in revertedOptional.manifest.mods[1], false);
+    const revertedSummary = summarizeDraftChanges(
+      base,
+      revertedOptional.manifest,
+    );
+    assert.equal(revertedSummary.toggled.length, 1);
+    assert.equal(revertedSummary.toggled[0].mod_id, "mod-a");
   });
 });

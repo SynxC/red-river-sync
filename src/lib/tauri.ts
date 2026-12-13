@@ -11,6 +11,7 @@ import {
   type AppUpdateCheckResult,
   type ApplyModUpdateOutcome,
   type ArchiveInspection,
+  type CleanDisabledModsReport,
   type ClearArchiveCacheReport,
   type ConfigSyncReport,
   type CuratorDraft,
@@ -28,6 +29,7 @@ import {
   type LaunchGameResult,
   type LaunchPreflightReport,
   type LocalArchiveIntakeReport,
+  type LocalModToggleReport,
   type MergeRunReport,
   type ModEntry,
   type ModUpdateProgress,
@@ -239,6 +241,26 @@ export const tauriApi = {
 
   setVanillaMode(enabled: boolean): Promise<VanillaReport> {
     return invoke<VanillaReport>("set_vanilla_mode", { enabled });
+  },
+
+  setLocalModEnabled(
+    manifest: SquadPackManifest,
+    modId: string,
+    enabled: boolean,
+  ): Promise<LocalModToggleReport> {
+    return invoke<LocalModToggleReport>("set_local_mod_enabled", {
+      manifest,
+      modId,
+      enabled,
+    });
+  },
+
+  cleanupDisabledMods(
+    manifest: SquadPackManifest,
+  ): Promise<CleanDisabledModsReport> {
+    return invoke<CleanDisabledModsReport>("cleanup_disabled_mods", {
+      manifest,
+    });
   },
 
   clearArchiveCache(): Promise<ClearArchiveCacheReport> {

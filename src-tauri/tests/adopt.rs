@@ -61,6 +61,7 @@ fn mod_entry(
         author: "s10th24b".into(),
         version: version.into(),
         enabled: true,
+        optional: false,
         load_order: 10,
         requires_merge: false,
         source: ModSource::Nexus {

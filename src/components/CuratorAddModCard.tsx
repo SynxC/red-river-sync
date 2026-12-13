@@ -66,6 +66,7 @@ export function CuratorAddModCard() {
     nextModLoadOrder(manifest),
   );
   const [requiresMerge, setRequiresMerge] = useState(false);
+  const [optional, setOptional] = useState(false);
   const [ue4ssRequirement, setUe4ssRequirement] = useState("");
   const [installRules, setInstallRules] = useState<InstallRule[]>([]);
 
@@ -216,6 +217,7 @@ export function CuratorAddModCard() {
           : {}),
       })),
       configs: [],
+      ...(optional ? { optional: true } : {}),
       ...(ue4ssRequirement.trim()
         ? { ue4ss_requirement: ue4ssRequirement.trim() }
         : {}),
@@ -238,6 +240,7 @@ export function CuratorAddModCard() {
       setVersion("");
       setFileId(0);
       setRequiresMerge(false);
+      setOptional(false);
       setUe4ssRequirement("");
       setInstallRules([]);
       setSelectedArchivePath(null);
@@ -569,7 +572,7 @@ export function CuratorAddModCard() {
               />
             </div>
 
-            <div className="flex items-end pb-2">
+            <div className="flex flex-wrap items-end gap-4 pb-2">
               <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -578,6 +581,15 @@ export function CuratorAddModCard() {
                   className="rounded border-white/20 bg-white/5"
                 />
                 <span>Requires IRR Mod Merger (Merge Input)</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={optional}
+                  onChange={(e) => setOptional(e.target.checked)}
+                  className="rounded border-white/20 bg-white/5"
+                />
+                <span>Client-side / Optional</span>
               </label>
             </div>
           </div>

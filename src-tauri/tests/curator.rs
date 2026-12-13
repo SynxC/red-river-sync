@@ -107,6 +107,7 @@ fn nexus_mod(id: &str, name: &str, version: &str, mod_id: u64, file_id: u64) -> 
         author: "Author".into(),
         version: version.into(),
         enabled: true,
+        optional: false,
         load_order: 1,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -133,6 +134,7 @@ fn direct_mod(id: &str, name: &str, version: &str) -> ModEntry {
         author: "Squad".into(),
         version: version.into(),
         enabled: true,
+        optional: false,
         load_order: 2,
         requires_merge: false,
         source: ModSource::Direct {

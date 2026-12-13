@@ -104,6 +104,15 @@ pub struct SyncReport {
     pub missing_mods: Vec<MissingMod>,
     pub outdated_mods: Vec<OutdatedMod>,
     pub synced_mod_ids: Vec<String>,
+    /// Enabled required (`optional == false`) **Mod Entries** toggled off locally by the player.
+    #[serde(default)]
+    pub locally_disabled_required_mods: Vec<String>,
+    /// Enabled optional (`optional == true`) **Mod Entries** toggled off locally by the player.
+    #[serde(default)]
+    pub locally_disabled_optional_mods: Vec<String>,
+    /// Curator-disabled (`enabled == false`) **Mod Entries** that still have ledger-owned files on disk.
+    #[serde(default)]
+    pub disabled_mods_to_clean: Vec<String>,
     pub config_drifts: Vec<ConfigDrift>,
     pub merge_required: bool,
     pub build_mismatch: Option<BuildMismatch>,
@@ -133,9 +142,32 @@ pub fn compute_sync_report(
     let mut missing_mods = Vec::new();
     let mut outdated_mods = Vec::new();
     let mut synced_mod_ids = Vec::new();
+    let mut locally_disabled_required_mods = Vec::new();
+    let mut locally_disabled_optional_mods = Vec::new();
+    let mut disabled_mods_to_clean = Vec::new();
     let mut config_drifts = Vec::new();
 
-    for mod_entry in manifest.mods.iter().filter(|m| m.enabled) {
+    for mod_entry in &manifest.mods {
+        if !mod_entry.enabled {
+            if ledger
+                .files
+                .values()
+                .any(|file| file.is_owned_by(&mod_entry.id))
+            {
+                disabled_mods_to_clean.push(mod_entry.id.clone());
+            }
+            continue;
+        }
+
+        if ledger.locally_disabled_mods.contains(&mod_entry.id) {
+            if mod_entry.optional {
+                locally_disabled_optional_mods.push(mod_entry.id.clone());
+            } else {
+                locally_disabled_required_mods.push(mod_entry.id.clone());
+            }
+            continue;
+        }
+
         if let Some(installed) = ledger.mods.get(&mod_entry.id) {
             if installed.version == mod_entry.version
                 && installed.sha256.eq_ignore_ascii_case(&mod_entry.sha256)
@@ -209,7 +241,9 @@ pub fn compute_sync_report(
     }
 
     let manifest_needs_merge = manifest.irr_mod_merger.required
-        || manifest.mods.iter().any(|m| m.enabled && m.requires_merge);
+        || manifest.mods.iter().any(|m| {
+            m.enabled && m.requires_merge && !ledger.locally_disabled_mods.contains(&m.id)
+        });
     let merge_required = manifest_needs_merge
         && expected_merge_fingerprint
             .map_or(true, |expected| ledger.merge_fingerprint.as_deref() != Some(expected));
@@ -255,6 +289,8 @@ pub fn compute_sync_report(
     let is_clean = !vanilla_mode
         && missing_mods.is_empty()
         && outdated_mods.is_empty()
+        && locally_disabled_required_mods.is_empty()
+        && disabled_mods_to_clean.is_empty()
         && config_drifts.is_empty()
         && !merge_required
         && build_mismatch.is_none()
@@ -268,6 +304,9 @@ pub fn compute_sync_report(
         missing_mods,
         outdated_mods,
         synced_mod_ids,
+        locally_disabled_required_mods,
+        locally_disabled_optional_mods,
+        disabled_mods_to_clean,
         config_drifts,
         merge_required,
         build_mismatch,
@@ -287,7 +326,11 @@ pub fn diff_against_game_install(
 ) -> Result<SyncReport, DiffError> {
     let mut config_hashes = BTreeMap::new();
 
-    for mod_entry in manifest.mods.iter().filter(|m| m.enabled) {
+    for mod_entry in manifest
+        .mods
+        .iter()
+        .filter(|m| m.enabled && !ledger.locally_disabled_mods.contains(&m.id))
+    {
         for cfg in &mod_entry.configs {
             validate_safe_rel_path("target_rel_path", &cfg.target_rel_path, false)
                 .map_err(|_| DiffError::UnsafeConfigPath(cfg.target_rel_path.clone()))?;

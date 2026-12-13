@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Settings as SettingsIcon,
   ShieldAlert,
+  Trash2,
   X,
 } from "lucide-react";
 
@@ -30,6 +31,7 @@ import { UpdateQueuePanel } from "./UpdateQueuePanel";
 const WARNING_KIND_LABEL: Record<LaunchWarningKind, string> = {
   missing_mods: "Missing Mods",
   outdated_mods: "Outdated Mods",
+  required_mods_disabled: "Required Mods Disabled",
   config_drift: "Config Drift",
   merge_required: "Stale Merge",
   build_mismatch: "Build Mismatch",
@@ -64,6 +66,7 @@ export function SyncView() {
   const platform = useAppStore((s) => s.platform);
   const launchPreflight = useAppStore((s) => s.launchPreflight);
   const launchingGame = useAppStore((s) => s.launchingGame);
+  const cleaningDisabledMods = useAppStore((s) => s.cleaningDisabledMods);
   const modUpdateProgress = useAppStore((s) => s.modUpdateProgress);
   const clearModUpdateProgress = useAppStore((s) => s.clearModUpdateProgress);
   const updateQueue = useAppStore((s) => s.updateQueue);
@@ -75,6 +78,7 @@ export function SyncView() {
   const syncConfigs = useAppStore((s) => s.syncConfigs);
   const syncUe4ss = useAppStore((s) => s.syncUe4ss);
   const runMerger = useAppStore((s) => s.runMerger);
+  const cleanupDisabledMods = useAppStore((s) => s.cleanupDisabledMods);
   const confirmQuarantine = useAppStore((s) => s.confirmQuarantine);
   const restoreQuarantinedFiles = useAppStore((s) => s.restoreQuarantinedFiles);
   const scanExistingMods = useAppStore((s) => s.scanExistingMods);
@@ -116,6 +120,12 @@ export function SyncView() {
   );
   const syncedMods = enabledMods.filter((m) => syncedIdSet.has(m.id));
   const configDrifts = syncReport?.config_drifts ?? [];
+  const disabledModsToClean = syncReport?.disabled_mods_to_clean ?? [];
+  const locallyDisabledRequired =
+    syncReport?.locally_disabled_required_mods ?? [];
+  const allManifestModsById = new Map(
+    (manifest?.mods ?? []).map((m) => [m.id, m]),
+  );
 
   const needsModCount = attentionMods.length;
   const mergeRequired = syncReport?.merge_required ?? false;
@@ -160,13 +170,17 @@ export function SyncView() {
               : "UE4SS runtime needs an update."
             : needsModCount > 0
               ? `${needsModCount} mod${needsModCount === 1 ? "" : "s"} need attention before co-op.`
-              : configDrifts.length > 0
-                ? `${configDrifts.length} synced config${configDrifts.length === 1 ? "" : "s"} need an update.`
-                : mergeRequired
-                  ? "Mods synced — one quick merge left."
-                  : buildMismatch
-                    ? "Steam game build differs from Squad Pack."
-                    : "Ready to sync.";
+              : disabledModsToClean.length > 0
+                ? `${disabledModsToClean.length} disabled mod${disabledModsToClean.length === 1 ? "" : "s"} can be cleaned up.`
+                : locallyDisabledRequired.length > 0
+                  ? `${locallyDisabledRequired.length} required mod${locallyDisabledRequired.length === 1 ? "" : "s"} disabled locally.`
+                  : configDrifts.length > 0
+                    ? `${configDrifts.length} synced config${configDrifts.length === 1 ? "" : "s"} need an update.`
+                    : mergeRequired
+                      ? "Mods synced — one quick merge left."
+                      : buildMismatch
+                        ? "Steam game build differs from Squad Pack."
+                        : "Ready to sync.";
 
   const heroDescription = vanillaMode
     ? "All managed files are safely tucked in your Staging Area. Toggle Vanilla off in the header to restore your Squad Pack."
@@ -180,11 +194,15 @@ export function SyncView() {
             ? `Install or update UE4SS to ${formatVersionLabel(manifest.ue4ss.version)} below. Your existing mods.txt and UE4SS-settings.ini will be preserved.`
             : needsModCount > 0
               ? "Start the Update Queue to download missing or outdated mods on Nexus automatically from your Downloads folder, or drop .zip / .7z / .rar archives onto this window."
-              : configDrifts.length > 0
-                ? "Apply the latest curator-tuned Synced Configs (always_sync backs up local files before overwriting)."
-                : mergeRequired
-                  ? "Active Merge Inputs changed since the last merge. Run IRR Mod Merger to refresh pakchunk999-irrmm_P."
-                  : "Review the Steam build notice below before launching co-op.";
+              : disabledModsToClean.length > 0
+                ? "The Curator disabled one or more mods in this Squad Pack that still have files installed on disk. Clean them up below before co-op."
+                : locallyDisabledRequired.length > 0
+                  ? "One or more co-op required Mod Entries are toggled off locally. Re-enable them in Mods View for squad co-op, or click Launch Game and choose Launch Anyway for solo play."
+                  : configDrifts.length > 0
+                    ? "Apply the latest curator-tuned Synced Configs (always_sync backs up local files before overwriting)."
+                    : mergeRequired
+                      ? "Active Merge Inputs changed since the last merge. Run IRR Mod Merger to refresh pakchunk999-irrmm_P."
+                      : "Review the Steam build notice below before launching co-op.";
 
   const handleLaunchClick = () => {
     void requestLaunchGame();
@@ -474,6 +492,79 @@ export function SyncView() {
       {/* UE4SS Compatibility Alert */}
       {!vanillaMode && (
         <Ue4ssCompatibilityAlert report={ue4ssCompatibility} mode="sync" />
+      )}
+
+      {/* Curator-Disabled Mods Cleanup Prompt (R5) */}
+      {manifest && !vanillaMode && disabledModsToClean.length > 0 && (
+        <section className="rounded-2xl border border-amber-500/30 bg-amber-500/[0.06] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+              <Trash2 className="w-4 h-4 text-amber-400" />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-white">
+                {disabledModsToClean.length} Curator-disabled mod
+                {disabledModsToClean.length === 1 ? "" : "s"} still on disk
+              </h2>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Disabled in the Squad Pack:{" "}
+                <span className="font-medium text-white">
+                  {disabledModsToClean
+                    .map((id) => allManifestModsById.get(id)?.name ?? id)
+                    .join(", ")}
+                </span>
+                . Clean up their managed files from your game directory to match
+                the squad.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={cleaningDisabledMods || Boolean(busyAction)}
+            onClick={() => void cleanupDisabledMods()}
+            className="shrink-0 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold text-xs transition cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>
+              {cleaningDisabledMods ? "Cleaning up..." : "Clean Up Disabled Mods"}
+            </span>
+          </button>
+        </section>
+      )}
+
+      {/* Required Mods Disabled Locally Notice (R5) */}
+      {manifest && !vanillaMode && locallyDisabledRequired.length > 0 && (
+        <section className="rounded-2xl border border-amber-500/25 bg-amber-500/[0.05] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="text-xs space-y-1">
+              <div className="font-medium text-amber-200">
+                {locallyDisabledRequired.length} required Mod{" "}
+                {locallyDisabledRequired.length === 1 ? "Entry" : "Entries"}{" "}
+                disabled locally
+              </div>
+              <p className="text-zinc-300 leading-relaxed">
+                Turned off locally:{" "}
+                <span className="font-medium text-white">
+                  {locallyDisabledRequired
+                    .map((id) => allManifestModsById.get(id)?.name ?? id)
+                    .join(", ")}
+                </span>
+                . Re-enable before joining squad co-op, or launch anyway for solo
+                play.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("mods")}
+            className="shrink-0 px-3.5 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 font-medium text-xs transition cursor-pointer"
+          >
+            Manage in Mods
+          </button>
+        </section>
       )}
 
       {/* Steam Build Mismatch Alert */}

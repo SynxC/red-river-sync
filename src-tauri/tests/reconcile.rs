@@ -43,6 +43,7 @@ fn sample_manifest() -> SquadPackManifest {
                 author: "tester".to_string(),
                 version: "1.4.2".to_string(),
                 enabled: true,
+                optional: false,
                 load_order: 10,
                 requires_merge: true,
                 source: ModSource::Nexus {
@@ -66,6 +67,7 @@ fn sample_manifest() -> SquadPackManifest {
                 author: "tester".to_string(),
                 version: "2.0.0".to_string(),
                 enabled: true,
+                optional: false,
                 load_order: 20,
                 requires_merge: false,
                 source: ModSource::Nexus {

@@ -271,3 +271,26 @@ fn rejects_invalid_manifests_table_driven() {
         );
     }
 }
+
+#[test]
+fn mod_entry_optional_defaults_false_and_omits_false_on_serialize() {
+    let mut manifest = SquadPackManifest::parse_and_validate(&sample_manifest_json())
+        .expect("legacy manifest without optional field should parse");
+    assert_eq!(manifest.schema_version, 1);
+    assert!(!manifest.mods[0].optional);
+    assert!(!manifest.mods[1].optional);
+
+    let serialized_default = serde_json::to_string(&manifest).unwrap();
+    assert!(
+        !serialized_default.contains("\"optional\""),
+        "optional: false must be omitted for v0.3.x manifest compatibility, got: {serialized_default}"
+    );
+
+    manifest.mods[1].optional = true;
+    let serialized_optional = serde_json::to_string(&manifest).unwrap();
+    assert!(serialized_optional.contains("\"optional\":true"));
+
+    let reparsed = SquadPackManifest::parse_and_validate(&serialized_optional).unwrap();
+    assert!(!reparsed.mods[0].optional);
+    assert!(reparsed.mods[1].optional);
+}

@@ -23,6 +23,9 @@ fn clean_sync_report() -> SyncReport {
         missing_mods: Vec::new(),
         outdated_mods: Vec::new(),
         synced_mod_ids: vec!["tactical-optics".to_string()],
+        locally_disabled_required_mods: Vec::new(),
+        locally_disabled_optional_mods: Vec::new(),
+        disabled_mods_to_clean: Vec::new(),
         config_drifts: Vec::new(),
         merge_required: false,
         build_mismatch: None,
@@ -239,6 +242,9 @@ fn preflight_aggregates_all_warning_categories() {
             expected_sha256: "c".repeat(64),
         }],
         synced_mod_ids: Vec::new(),
+        locally_disabled_required_mods: vec!["tactical-ai".to_string()],
+        locally_disabled_optional_mods: Vec::new(),
+        disabled_mods_to_clean: Vec::new(),
         config_drifts: vec![ConfigDrift {
             mod_id: "mod-a".to_string(),
             repo_path: "configs/a.ini".to_string(),
@@ -269,6 +275,7 @@ fn preflight_aggregates_all_warning_categories() {
         vec![
             LaunchWarningKind::MissingMods,
             LaunchWarningKind::OutdatedMods,
+            LaunchWarningKind::RequiredModsDisabled,
             LaunchWarningKind::ConfigDrift,
             LaunchWarningKind::MergeRequired,
             LaunchWarningKind::BuildMismatch,
@@ -328,4 +335,31 @@ fn macos_platform_launch_is_mock_safe() {
 
     assert_eq!(result.launch_url, "steam://rungameid/2116120");
     assert!(result.simulated);
+}
+
+#[test]
+fn preflight_warns_when_required_mods_are_disabled_locally() {
+    let mut sync = clean_sync_report();
+    sync.is_clean = false;
+    sync.locally_disabled_required_mods = vec!["secure-containers".to_string()];
+
+    let report = evaluate_launch_preflight(Some(&sync), false);
+    assert!(!report.can_launch_cleanly);
+    assert_eq!(report.warnings.len(), 1);
+    assert_eq!(
+        report.warnings[0].kind,
+        LaunchWarningKind::RequiredModsDisabled
+    );
+    assert!(report.warnings[0].detail.contains("secure-containers"));
+}
+
+#[test]
+fn preflight_has_no_warning_when_only_optional_mods_are_disabled_locally() {
+    let mut sync = clean_sync_report();
+    sync.locally_disabled_optional_mods = vec!["client-reshade".to_string()];
+    sync.is_clean = true;
+
+    let report = evaluate_launch_preflight(Some(&sync), false);
+    assert!(report.can_launch_cleanly);
+    assert!(report.warnings.is_empty());
 }

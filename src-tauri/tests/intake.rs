@@ -75,6 +75,7 @@ fn ingests_matching_dropped_zip_caches_stages_deploys_and_records_ledger() {
         author: "Modder".into(),
         version: "2.1.0".into(),
         enabled: true,
+        optional: false,
         load_order: 10,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -163,6 +164,7 @@ fn rejects_unmatched_archive_without_modifying_staging_or_ledger() {
         author: "Modder".into(),
         version: "1.0.0".into(),
         enabled: true,
+        optional: false,
         load_order: 1,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -212,6 +214,7 @@ fn rejects_intake_while_vanilla_mode_is_active() {
         author: "Modder".into(),
         version: "1.0.0".into(),
         enabled: true,
+        optional: false,
         load_order: 1,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -260,6 +263,7 @@ fn ingests_matching_dropped_7z_archive() {
         author: "Modder".into(),
         version: "1.4.0".into(),
         enabled: true,
+        optional: false,
         load_order: 5,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -308,6 +312,7 @@ fn upgrading_mod_via_intake_removes_orphaned_files_from_previous_version() {
         author: "Modder".into(),
         version: "1.0.0".into(),
         enabled: true,
+        optional: false,
         load_order: 1,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -342,6 +347,7 @@ fn upgrading_mod_via_intake_removes_orphaned_files_from_previous_version() {
         author: "Modder".into(),
         version: "2.0.0".into(),
         enabled: true,
+        optional: false,
         load_order: 1,
         requires_merge: false,
         source: ModSource::Nexus {
