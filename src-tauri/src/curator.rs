@@ -1,10 +1,12 @@
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::ledger::{normalize_rel_path, DeploymentLedger};
@@ -91,6 +93,31 @@ pub struct ExportSquadPackRequest {
     pub export_dir: String,
     pub pack_version: String,
     pub tested_steam_build_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrepareSquadPackRequest {
+    pub pack_version: String,
+    pub tested_steam_build_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedConfigPayload {
+    pub local_path: PathBuf,
+    pub repo_path: String,
+    pub bytes: Vec<u8>,
+    pub meta: ExportedConfigFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedSquadPackExport {
+    pub manifest_bytes: Vec<u8>,
+    pub pack_version: String,
+    pub tested_steam_build_id: String,
+    pub config_payloads: Vec<PreparedConfigPayload>,
+    pub missing_local_configs: Vec<String>,
+    pub fingerprinted_mods: usize,
+    pub ue4ss_compatibility: Ue4ssCompatibilityReport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,34 +423,27 @@ fn validate_manifest_rel_path(field: &str, path: &str) -> Result<(), CuratorErro
     })
 }
 
-/// Snapshots local tuned **Synced Configs** from `install.project_dir`, recomputes
-/// lowercase SHA-256 hashes, copies them into `<export_dir>/<repo_path>`, updates
-/// `manifest.json`, validates it through `SquadPackManifest::parse_and_validate`,
-/// and writes `<export_dir>/manifest.json` atomically.
-pub fn export_squad_pack(
-    manifest: &SquadPackManifest,
-    install: &GameInstall,
-    request: &ExportSquadPackRequest,
-) -> Result<ExportSquadPackReport, CuratorError> {
-    export_squad_pack_with_ledger(manifest, install, None, request)
+fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
-/// Same as [`export_squad_pack`], but when a `DeploymentLedger` is provided, also
-/// populates each **Mod Entry**'s `expected_files` (relative path + lowercase SHA-256)
-/// from the curator's deployed payload files so squad members can cryptographically
-/// verify and adopt already-installed mods.
-pub fn export_squad_pack_with_ledger(
+/// Validates and prepares all payloads for a **Squad Pack** export (Local Folder or
+/// GitHub Publish): validates `pack_version` and `tested_steam_build_id`, reads and
+/// hashes local **Synced Configs**, populates `expected_files` fingerprints from the
+/// **Deployment Ledger** when provided, validates the resulting `manifest.json` bytes
+/// through `SquadPackManifest::parse_and_validate`, and computes the U3 UE4SS
+/// compatibility report.
+pub fn prepare_squad_pack_export(
     manifest: &SquadPackManifest,
     install: &GameInstall,
     ledger: Option<&DeploymentLedger>,
-    request: &ExportSquadPackRequest,
-) -> Result<ExportSquadPackReport, CuratorError> {
-    let export_dir_trimmed = request.export_dir.trim();
-    if export_dir_trimmed.is_empty() {
-        return Err(CuratorError::InvalidRequest(
-            "export_dir must not be empty".to_string(),
-        ));
-    }
+    request: &PrepareSquadPackRequest,
+) -> Result<PreparedSquadPackExport, CuratorError> {
     let pack_version = request.pack_version.trim();
     if pack_version.is_empty() {
         return Err(CuratorError::InvalidRequest(
@@ -437,16 +457,11 @@ pub fn export_squad_pack_with_ledger(
         ));
     }
 
-    let export_dir = Path::new(export_dir_trimmed);
-
-    // Phase 1: Validate all paths, check local file presence, and compute SHA-256 hashes
-    // before mutating `export_dir` so partial exports never leak on validation/missing errors.
     let mut updated_manifest = manifest.clone();
     updated_manifest.pack_version = pack_version.to_string();
     updated_manifest.tested_steam_build_id = tested_steam_build_id.to_string();
 
-    let mut planned_copies = Vec::new();
-    let mut exported_configs = Vec::new();
+    let mut config_payloads = Vec::new();
     let mut missing_local_configs = Vec::new();
     let mut fingerprinted_mods = 0usize;
 
@@ -484,15 +499,21 @@ pub fn export_squad_pack_with_ledger(
                 continue;
             }
 
-            let computed_sha = sha256_file(&local_path)?.to_ascii_lowercase();
+            let bytes = fs::read(&local_path)?;
+            let computed_sha = sha256_bytes_hex(&bytes);
             cfg.sha256 = computed_sha.clone();
 
-            planned_copies.push((local_path, export_dir.join(&norm_repo)));
-            exported_configs.push(ExportedConfigFile {
+            let meta = ExportedConfigFile {
                 mod_id: mod_entry.id.clone(),
-                repo_path: norm_repo,
+                repo_path: norm_repo.clone(),
                 target_rel_path: norm_target,
                 sha256: computed_sha,
+            };
+            config_payloads.push(PreparedConfigPayload {
+                local_path,
+                repo_path: norm_repo,
+                bytes,
+                meta,
             });
         }
 
@@ -538,31 +559,88 @@ pub fn export_squad_pack_with_ledger(
     let mut serialized = serde_json::to_string_pretty(&updated_manifest)?;
     serialized.push('\n');
 
-    // Validate the generated manifest before writing anything to `export_dir`.
+    // Validate the generated manifest before emitting payloads to disk or GitHub.
     SquadPackManifest::parse_and_validate(&serialized)?;
     let ue4ss_compatibility = evaluate_ue4ss_compatibility(&updated_manifest);
 
+    Ok(PreparedSquadPackExport {
+        manifest_bytes: serialized.into_bytes(),
+        pack_version: updated_manifest.pack_version,
+        tested_steam_build_id: updated_manifest.tested_steam_build_id,
+        config_payloads,
+        missing_local_configs,
+        fingerprinted_mods,
+        ue4ss_compatibility,
+    })
+}
+
+/// Snapshots local tuned **Synced Configs** from `install.project_dir`, recomputes
+/// lowercase SHA-256 hashes, copies them into `<export_dir>/<repo_path>`, updates
+/// `manifest.json`, validates it through `SquadPackManifest::parse_and_validate`,
+/// and writes `<export_dir>/manifest.json` atomically.
+pub fn export_squad_pack(
+    manifest: &SquadPackManifest,
+    install: &GameInstall,
+    request: &ExportSquadPackRequest,
+) -> Result<ExportSquadPackReport, CuratorError> {
+    export_squad_pack_with_ledger(manifest, install, None, request)
+}
+
+/// Same as [`export_squad_pack`], but when a `DeploymentLedger` is provided, also
+/// populates each **Mod Entry**'s `expected_files` (relative path + lowercase SHA-256)
+/// from the curator's deployed payload files so squad members can cryptographically
+/// verify and adopt already-installed mods.
+pub fn export_squad_pack_with_ledger(
+    manifest: &SquadPackManifest,
+    install: &GameInstall,
+    ledger: Option<&DeploymentLedger>,
+    request: &ExportSquadPackRequest,
+) -> Result<ExportSquadPackReport, CuratorError> {
+    let export_dir_trimmed = request.export_dir.trim();
+    if export_dir_trimmed.is_empty() {
+        return Err(CuratorError::InvalidRequest(
+            "export_dir must not be empty".to_string(),
+        ));
+    }
+
+    // Phase 1: Validate all paths, check local file presence, and compute SHA-256 hashes
+    // before mutating `export_dir` so partial exports never leak on validation/missing errors.
+    let prepared = prepare_squad_pack_export(
+        manifest,
+        install,
+        ledger,
+        &PrepareSquadPackRequest {
+            pack_version: request.pack_version.clone(),
+            tested_steam_build_id: request.tested_steam_build_id.clone(),
+        },
+    )?;
+
+    let export_dir = Path::new(export_dir_trimmed);
+
     // Phase 2: Perform filesystem writes after all validation has passed.
     fs::create_dir_all(export_dir)?;
-    for (local_path, dest_path) in planned_copies {
+    let mut exported_configs = Vec::with_capacity(prepared.config_payloads.len());
+    for payload in prepared.config_payloads {
+        let dest_path = export_dir.join(&payload.repo_path);
         if let Some(parent) = dest_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::copy(&local_path, &dest_path)?;
+        fs::write(&dest_path, &payload.bytes)?;
+        exported_configs.push(payload.meta);
     }
 
     let manifest_path = export_dir.join("manifest.json");
-    write_atomic(&manifest_path, serialized.as_bytes())?;
+    write_atomic(&manifest_path, &prepared.manifest_bytes)?;
 
     Ok(ExportSquadPackReport {
         export_dir: export_dir.to_string_lossy().into_owned(),
         manifest_path: manifest_path.to_string_lossy().into_owned(),
-        pack_version: updated_manifest.pack_version,
-        tested_steam_build_id: updated_manifest.tested_steam_build_id,
+        pack_version: prepared.pack_version,
+        tested_steam_build_id: prepared.tested_steam_build_id,
         exported_configs,
-        missing_local_configs,
-        fingerprinted_mods,
-        ue4ss_compatibility,
+        missing_local_configs: prepared.missing_local_configs,
+        fingerprinted_mods: prepared.fingerprinted_mods,
+        ue4ss_compatibility: prepared.ue4ss_compatibility,
     })
 }
 

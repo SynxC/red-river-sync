@@ -101,3 +101,23 @@ export interface ExportSquadPackReport {
   fingerprinted_mods?: number;
   ue4ss_compatibility?: Ue4ssCompatibilityReport;
 }
+
+export interface PublishSquadPackRequest {
+  pack_version: string;
+  tested_steam_build_id: string;
+  commit_message?: string | null;
+}
+
+export interface PublishSquadPackReport {
+  owner: string;
+  repo: string;
+  branch: string;
+  commit_sha: string;
+  commit_url: string;
+  pack_version: string;
+  tested_steam_build_id: string;
+  exported_configs: ExportedConfigFile[];
+  missing_local_configs: string[];
+  fingerprinted_mods: number;
+  ue4ss_compatibility: Ue4ssCompatibilityReport;
+}

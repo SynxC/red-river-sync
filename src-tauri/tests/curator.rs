@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use red_river_sync_lib::curator::{
     check_squad_pack_updates, check_squad_pack_updates_with_threshold, evaluate_mod_update,
-    export_squad_pack, CuratorError, ExportSquadPackRequest, ModUpdateStatus,
+    export_squad_pack, export_squad_pack_with_ledger, prepare_squad_pack_export, CuratorError,
+    ExportSquadPackRequest, ModUpdateStatus, PrepareSquadPackRequest,
 };
 use red_river_sync_lib::deploy::ConfigPolicy;
+use red_river_sync_lib::ledger::{DeployedFile, DeploymentLedger};
 use red_river_sync_lib::manifest::{
     InstallRule, InstallTarget, IrrModMergerSpec, ModEntry, ModSource, SquadPackManifest,
     SyncedConfig, Ue4ssSpec, MANIFEST_SCHEMA_VERSION,
@@ -516,4 +518,80 @@ fn export_squad_pack_rejects_unsafe_paths_and_missing_enabled_configs() {
     )
     .unwrap_err();
     assert!(matches!(err, CuratorError::MissingLocalConfig { .. }));
+}
+
+#[test]
+fn prepare_squad_pack_export_matches_local_export_bytes_fingerprints_and_compat() {
+    let temp = tempdir().unwrap();
+    let game_root = temp.path().join("mock_game");
+    let install = create_mock_game_dir(&game_root).unwrap();
+    let export_dir = temp.path().join("local-export");
+
+    let cfg_rel = "Binaries/Win64/ue4ss/Mods/BetterAI/config.ini";
+    let cfg_path = install.project_dir.join(cfg_rel);
+    fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+    let cfg_bytes = b"[AI]\nReactionTime=0.25\n";
+    fs::write(&cfg_path, cfg_bytes).unwrap();
+
+    let pak_rel = "Content/Paks/~mods/BetterAI_P.pak";
+    let pak_path = install.project_dir.join(pak_rel);
+    fs::create_dir_all(pak_path.parent().unwrap()).unwrap();
+    fs::write(&pak_path, b"pak-payload-bytes").unwrap();
+    let pak_sha = sha256_file(&pak_path).unwrap().to_ascii_lowercase();
+
+    let mut ledger = DeploymentLedger::default();
+    ledger.record_mod("better-ai", "1.2.0", &dummy_sha('b'));
+    ledger.record_file(pak_rel, DeployedFile::new("better-ai", &pak_sha));
+    ledger.record_file(cfg_rel, DeployedFile::new("better-ai", &dummy_sha('e')));
+
+    let mut mod_entry = nexus_mod("better-ai", "Better AI", "1.2.0", 142, 612);
+    mod_entry.configs.push(SyncedConfig {
+        repo_path: "configs/better-ai/config.ini".into(),
+        target_rel_path: cfg_rel.into(),
+        policy: ConfigPolicy::AlwaysSync,
+        sha256: dummy_sha('0'),
+    });
+    let manifest = sample_manifest(vec![mod_entry]);
+
+    let prepared = prepare_squad_pack_export(
+        &manifest,
+        &install,
+        Some(&ledger),
+        &PrepareSquadPackRequest {
+            pack_version: "1.3.0".into(),
+            tested_steam_build_id: "19990001".into(),
+        },
+    )
+    .expect("prepare_squad_pack_export should succeed");
+
+    let report = export_squad_pack_with_ledger(
+        &manifest,
+        &install,
+        Some(&ledger),
+        &ExportSquadPackRequest {
+            export_dir: export_dir.to_string_lossy().into_owned(),
+            pack_version: "1.3.0".into(),
+            tested_steam_build_id: "19990001".into(),
+        },
+    )
+    .expect("export_squad_pack_with_ledger should succeed");
+
+    let local_manifest_bytes = fs::read(export_dir.join("manifest.json")).unwrap();
+    assert_eq!(prepared.manifest_bytes, local_manifest_bytes);
+    assert_eq!(prepared.pack_version, report.pack_version);
+    assert_eq!(prepared.tested_steam_build_id, report.tested_steam_build_id);
+    assert_eq!(prepared.fingerprinted_mods, 1);
+    assert_eq!(prepared.fingerprinted_mods, report.fingerprinted_mods);
+    assert_eq!(prepared.ue4ss_compatibility, report.ue4ss_compatibility);
+    assert_eq!(prepared.config_payloads.len(), 1);
+    assert_eq!(prepared.config_payloads[0].repo_path, "configs/better-ai/config.ini");
+    assert_eq!(prepared.config_payloads[0].bytes, cfg_bytes);
+    assert_eq!(prepared.config_payloads[0].meta, report.exported_configs[0]);
+
+    let parsed =
+        SquadPackManifest::parse_and_validate(std::str::from_utf8(&prepared.manifest_bytes).unwrap())
+            .unwrap();
+    assert_eq!(parsed.mods[0].expected_files.len(), 1);
+    assert_eq!(parsed.mods[0].expected_files[0].rel_path, pak_rel);
+    assert_eq!(parsed.mods[0].expected_files[0].sha256, pak_sha);
 }

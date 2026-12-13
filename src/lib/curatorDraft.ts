@@ -274,3 +274,150 @@ export function suggestNextPackVersion(
   }
   return `${prefix}${major}.${minor}.${patch + 1}`;
 }
+
+/**
+ * Formats the default GitHub commit message for publishing a Squad Pack version.
+ */
+export function defaultPublishCommitMessage(packVersion: string): string {
+  const trimmed = packVersion.trim();
+  if (!trimmed) {
+    return "Publish Squad Pack";
+  }
+  const stripped = trimmed.replace(/^v/i, "");
+  return `Publish Squad Pack v${stripped}`;
+}
+
+/**
+ * Returns `true` when `rawUrl` points at a `github.com` or
+ * `raw.githubusercontent.com` repository URL supported by direct publishing.
+ */
+export function isPublishableGitHubUrl(
+  rawUrl: string | null | undefined,
+): boolean {
+  const trimmed = rawUrl?.trim() ?? "";
+  if (!trimmed) return false;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return false;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  const validSeg = (s: string | undefined): boolean =>
+    Boolean(s) && s !== "." && s !== ".." && !/\s/.test(s!);
+
+  if (host === "github.com") {
+    if (segments.length < 2) return false;
+    const owner = segments[0];
+    const repo = segments[1].replace(/\.git$/i, "");
+    if (!validSeg(owner) || !validSeg(repo)) return false;
+    if (segments.length === 2) return true;
+    if (segments[2] === "tree" || segments[2] === "blob") {
+      return validSeg(segments[3]);
+    }
+    return false;
+  }
+
+  if (host === "raw.githubusercontent.com") {
+    if (segments.length < 3) return false;
+    const owner = segments[0];
+    const repo = segments[1].replace(/\.git$/i, "");
+    if (!validSeg(owner) || !validSeg(repo)) return false;
+    if (segments[2] === "refs" && segments[3] === "heads") {
+      return validSeg(segments[4]);
+    }
+    return validSeg(segments[2]);
+  }
+
+  return false;
+}
+
+export interface GitHubPublishReadinessInput {
+  hasManifest: boolean;
+  squadPackUrl?: string | null;
+  githubPat?: string | null;
+  packVersion: string;
+  testedSteamBuildId: string;
+  hasUe4ssIncompatible: boolean;
+  busy: boolean;
+}
+
+export interface GitHubPublishReadiness {
+  canPublish: boolean;
+  reason: string | null;
+}
+
+/**
+ * Evaluates whether the Curator can trigger a one-click GitHub publish right now
+ * and returns a clear user-facing reason when disabled.
+ */
+export function getGitHubPublishReadiness(
+  input: GitHubPublishReadinessInput,
+): GitHubPublishReadiness {
+  if (!input.hasManifest) {
+    return { canPublish: false, reason: "Load a Squad Pack manifest first." };
+  }
+  if (input.busy) {
+    return {
+      canPublish: false,
+      reason: "Wait for the current export or publish to finish.",
+    };
+  }
+  if (input.hasUe4ssIncompatible) {
+    return {
+      canPublish: false,
+      reason:
+        "Resolve incompatible UE4SS Requirements before publishing to GitHub.",
+    };
+  }
+  const url = input.squadPackUrl?.trim() ?? "";
+  if (!url) {
+    return {
+      canPublish: false,
+      reason:
+        "Configure a GitHub Squad Pack URL in Settings to publish directly.",
+    };
+  }
+  if (url === "sandbox://demo-pack") {
+    return {
+      canPublish: false,
+      reason:
+        "Direct GitHub publish is disabled for the local Dev Sandbox pack.",
+    };
+  }
+  if (!isPublishableGitHubUrl(url)) {
+    return {
+      canPublish: false,
+      reason:
+        "Squad Pack URL must be a valid github.com or raw.githubusercontent.com repository URL.",
+    };
+  }
+  if (!input.githubPat?.trim()) {
+    return {
+      canPublish: false,
+      reason:
+        "Add a GitHub PAT with fine-grained 'Contents: Read & Write' permission in Settings.",
+    };
+  }
+  if (!input.packVersion.trim()) {
+    return {
+      canPublish: false,
+      reason: "Enter a Pack Version before publishing.",
+    };
+  }
+  if (!input.testedSteamBuildId.trim()) {
+    return {
+      canPublish: false,
+      reason: "Enter a Tested Steam Build ID before publishing.",
+    };
+  }
+
+  return { canPublish: true, reason: null };
+}
