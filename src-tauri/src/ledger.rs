@@ -33,10 +33,22 @@ where
     E: From<LedgerError>,
     F: FnOnce(&mut DeploymentLedger) -> Result<T, E>,
 {
+    with_locked_ledger_if_changed(ledger_path, |ledger| Ok((f(ledger)?, true)))
+}
+
+/// Runs `f` with an exclusive lock over `ledger.json`, loading the **Deployment Ledger**,
+/// applying optional mutations, and saving atomically only when `f` returns `changed == true`.
+pub fn with_locked_ledger_if_changed<T, E, F>(ledger_path: &Path, f: F) -> Result<T, E>
+where
+    E: From<LedgerError>,
+    F: FnOnce(&mut DeploymentLedger) -> Result<(T, bool), E>,
+{
     let _guard = ledger_io_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut ledger = DeploymentLedger::load(ledger_path)?;
-    let output = f(&mut ledger)?;
-    ledger.save_atomic(ledger_path)?;
+    let (output, changed) = f(&mut ledger)?;
+    if changed {
+        ledger.save_atomic(ledger_path)?;
+    }
     Ok(output)
 }
 

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::deploy::ConfigPolicy;
+use crate::deploy::{is_vanilla_or_merged_pak_stem, ConfigPolicy};
 use crate::layout::AppDataLayout;
 use crate::ledger::{normalize_rel_path, DeployedFile, DeploymentLedger};
 use crate::manifest::{
@@ -87,42 +87,62 @@ pub fn seed_dev_sandbox(
     fs::create_dir_all(pack_dir.join("configs/hunger-and-thirst"))
         .map_err(|e| format!("failed to create demo configs dir: {e}"))?;
 
-    // Reset mock mod directories for a clean demo state
+    // Reset mock mod directories for a clean demo state (preserving any mock vanilla paks in Content/Paks/)
+    if install.paks_dir.is_dir() {
+        for entry in fs::read_dir(&install.paks_dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let is_pak = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "pak" | "ucas" | "utoc"))
+                .unwrap_or(false);
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            if is_pak && !is_vanilla_or_merged_pak_stem(stem) {
+                fs::remove_file(&path)
+                    .map_err(|e| format!("failed to reset {}: {e}", path.display()))?;
+            }
+        }
+    }
     for dir in [&install.mods_dir, &install.logic_mods_dir, &install.ue4ss_dir] {
         if dir.exists() {
             fs::remove_dir_all(dir)
                 .map_err(|e| format!("failed to reset {}: {e}", dir.display()))?;
         }
     }
+    fs::create_dir_all(&install.paks_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&install.mods_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&install.logic_mods_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(install.ue4ss_dir.join("Mods")).map_err(|e| e.to_string())?;
 
-    // 1. Secure Containers — exact SHA-256 verified existing mod (PAK trio)
-    let sc_pak = install.mods_dir.join("SecureContainers_P.pak");
-    let sc_ucas = install.mods_dir.join("SecureContainers_P.ucas");
-    let sc_utoc = install.mods_dir.join("SecureContainers_P.utoc");
+    // 1. Secure Containers — exact SHA-256 verified existing mod (PAK trio in Content/Paks/)
+    let sc_pak = install.paks_dir.join("SecureContainers_P.pak");
+    let sc_ucas = install.paks_dir.join("SecureContainers_P.ucas");
+    let sc_utoc = install.paks_dir.join("SecureContainers_P.utoc");
     fs::write(&sc_pak, b"MOCK_SECURE_CONTAINERS_V1_1_10_PAK").map_err(|e| e.to_string())?;
     fs::write(&sc_ucas, b"MOCK_SECURE_CONTAINERS_V1_1_10_UCAS").map_err(|e| e.to_string())?;
     fs::write(&sc_utoc, b"MOCK_SECURE_CONTAINERS_V1_1_10_UTOC").map_err(|e| e.to_string())?;
     let sc_expected = vec![
         ExpectedFile {
-            rel_path: "Content/Paks/~mods/SecureContainers_P.pak".into(),
+            rel_path: "Content/Paks/SecureContainers_P.pak".into(),
             sha256: sha256_file(&sc_pak).map_err(|e| e.to_string())?,
         },
         ExpectedFile {
-            rel_path: "Content/Paks/~mods/SecureContainers_P.ucas".into(),
+            rel_path: "Content/Paks/SecureContainers_P.ucas".into(),
             sha256: sha256_file(&sc_ucas).map_err(|e| e.to_string())?,
         },
         ExpectedFile {
-            rel_path: "Content/Paks/~mods/SecureContainers_P.utoc".into(),
+            rel_path: "Content/Paks/SecureContainers_P.utoc".into(),
             sha256: sha256_file(&sc_utoc).map_err(|e| e.to_string())?,
         },
     ];
 
     // 2. Safehouse Overhaul — heuristic hybrid PAK + UE4SS existing mod (no expected_files)
     fs::write(
-        install.mods_dir.join("SafehouseOverhaul_P.pak"),
+        install.paks_dir.join("SafehouseOverhaul_P.pak"),
         b"MOCK_SAFEHOUSE_OVERHAUL_V1_3_5_PAK",
     )
     .map_err(|e| e.to_string())?;
@@ -140,13 +160,13 @@ pub fn seed_dev_sandbox(
 
     // 4. Armor Plates — expected_files present, but older version on disk -> Version Mismatch
     fs::write(
-        install.mods_dir.join("ArmorPlates_P.pak"),
+        install.paks_dir.join("ArmorPlates_P.pak"),
         b"MOCK_ARMOR_PLATES_OLD_V1_1_2_PAK",
     )
     .map_err(|e| e.to_string())?;
 
     // 5. Hunger and Thirst — already synced in ledger + staged, with a drifted Synced Config
-    let ht_pak_rel = "Content/Paks/~mods/HungerAndThirst_P.pak";
+    let ht_pak_rel = "Content/Paks/HungerAndThirst_P.pak";
     let ht_pak_disk = install.project_dir.join(ht_pak_rel);
     fs::write(&ht_pak_disk, b"MOCK_HUNGER_AND_THIRST_V1_3_1_PAK").map_err(|e| e.to_string())?;
     let ht_pak_sha = sha256_file(&ht_pak_disk).map_err(|e| e.to_string())?;
@@ -307,7 +327,7 @@ pub fn seed_dev_sandbox(
                 }],
                 configs: vec![],
                 expected_files: vec![ExpectedFile {
-                    rel_path: "Content/Paks/~mods/ArmorPlates_P.pak".into(),
+                    rel_path: "Content/Paks/ArmorPlates_P.pak".into(),
                     sha256: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
                         .into(),
                 }],

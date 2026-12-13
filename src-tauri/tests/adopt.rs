@@ -577,3 +577,125 @@ fn detects_ue4ss_enabled_txt_mod_with_stop_word_prefixed_manifest_name() {
     );
     assert!(scan.remaining_unmanaged_files.is_empty());
 }
+
+#[test]
+fn tier1_expected_files_falls_back_from_legacy_mods_dir_to_content_paks_with_sha256_verification() {
+    let tmp = tempdir().unwrap();
+    let install = create_mock_game_dir(&tmp.path().join("game")).unwrap();
+    let layout = AppDataLayout::new(tmp.path().join("appdata"));
+
+    // Files live directly in Content/Paks/ (not Content/Paks/~mods/)
+    let sc_pak = install.paks_dir.join("SecureContainers_P.pak");
+    let sc_ucas = install.paks_dir.join("SecureContainers_P.ucas");
+    fs::write(&sc_pak, b"exact-v1-pak").unwrap();
+    fs::write(&sc_ucas, b"exact-v1-ucas").unwrap();
+
+    let ap_pak = install.paks_dir.join("ArmorPlates_P.pak");
+    fs::write(&ap_pak, b"older-version-bytes").unwrap();
+
+    // Older manifest whose expected_files still point to Content/Paks/~mods/<file>
+    let mut sc_mod = mod_entry(
+        "secure-containers",
+        "Secure Containers",
+        "1.1.10",
+        '1',
+        vec![InstallRule {
+            from: ".".into(),
+            to: InstallTarget::PaksMods,
+            enable_in_mods_txt: None,
+        }],
+        vec![],
+    );
+    sc_mod.expected_files = vec![
+        ExpectedFile {
+            rel_path: "Content/Paks/~mods/SecureContainers_P.pak".into(),
+            sha256: sha256_file(&sc_pak).unwrap(),
+        },
+        ExpectedFile {
+            rel_path: "Content/Paks/~mods/SecureContainers_P.ucas".into(),
+            sha256: sha256_file(&sc_ucas).unwrap(),
+        },
+    ];
+
+    let mut ap_mod = mod_entry(
+        "armor-plates",
+        "Armor Plates",
+        "1.1.5",
+        '2',
+        vec![InstallRule {
+            from: ".".into(),
+            to: InstallTarget::PaksMods,
+            enable_in_mods_txt: None,
+        }],
+        vec![],
+    );
+    ap_mod.expected_files = vec![ExpectedFile {
+        rel_path: "Content/Paks/~mods/ArmorPlates_P.pak".into(),
+        sha256: dummy_sha('f'),
+    }];
+
+    let manifest = build_manifest(vec![sc_mod, ap_mod]);
+    let mut ledger = DeploymentLedger::default();
+
+    let scan = scan_existing_mods(&manifest, &install, &ledger).unwrap();
+    assert_eq!(scan.detected_mods.len(), 2);
+
+    let sc_detected = scan
+        .detected_mods
+        .iter()
+        .find(|d| d.mod_id == "secure-containers")
+        .expect("secure-containers should be detected via Content/Paks fallback");
+    assert_eq!(sc_detected.confidence, DetectionConfidence::Verified);
+    assert_eq!(
+        sc_detected.matched_files,
+        vec![
+            "Content/Paks/SecureContainers_P.pak",
+            "Content/Paks/SecureContainers_P.ucas",
+        ]
+    );
+    assert!(sc_detected.mismatched_files.is_empty());
+
+    let ap_detected = scan
+        .detected_mods
+        .iter()
+        .find(|d| d.mod_id == "armor-plates")
+        .expect("armor-plates should be detected via Content/Paks fallback");
+    assert_eq!(ap_detected.confidence, DetectionConfidence::VersionMismatch);
+    assert_eq!(
+        ap_detected.matched_files,
+        vec!["Content/Paks/ArmorPlates_P.pak"]
+    );
+    assert_eq!(
+        ap_detected.mismatched_files,
+        vec!["Content/Paks/ArmorPlates_P.pak"]
+    );
+
+    // Adopting Verified mod tracks Content/Paks/<file> and round-trips Vanilla Mode
+    let adopted = adopt_existing_mods(
+        &manifest,
+        &["secure-containers".into()],
+        &install,
+        &layout,
+        &mut ledger,
+    )
+    .unwrap();
+    assert_eq!(adopted.total_files_adopted, 2);
+    assert!(ledger.contains_rel_path("Content/Paks/SecureContainers_P.pak"));
+    assert!(ledger.contains_rel_path("Content/Paks/SecureContainers_P.ucas"));
+
+    enable_vanilla_mode(&install, &layout, &mut ledger).unwrap();
+    assert!(!sc_pak.exists());
+    disable_vanilla_mode(&install, &layout, &mut ledger).unwrap();
+    assert_eq!(fs::read(&sc_pak).unwrap(), b"exact-v1-pak");
+
+    // VersionMismatch mod is still blocked from adoption
+    let err = adopt_existing_mods(
+        &manifest,
+        &["armor-plates".into()],
+        &install,
+        &layout,
+        &mut ledger,
+    )
+    .unwrap_err();
+    assert!(matches!(err, AdoptError::VersionMismatch(_)));
+}

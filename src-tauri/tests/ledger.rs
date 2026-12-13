@@ -1,6 +1,8 @@
 use std::fs;
 
-use red_river_sync_lib::ledger::{DeployedFile, DeployedMod, DeploymentLedger, LedgerError};
+use red_river_sync_lib::ledger::{
+    with_locked_ledger_if_changed, DeployedFile, DeployedMod, DeploymentLedger, LedgerError,
+};
 use tempfile::TempDir;
 
 #[test]
@@ -109,4 +111,34 @@ fn record_mod_round_trips_and_loads_legacy_ledger_without_mods_field() {
     .unwrap();
     let legacy = DeploymentLedger::load(&legacy_path).unwrap();
     assert!(legacy.mods.is_empty());
+}
+
+#[test]
+fn with_locked_ledger_if_changed_skips_write_when_unchanged_and_persists_when_changed() {
+    let temp = TempDir::new().unwrap();
+    let ledger_path = temp.path().join("ledger.json");
+
+    let count: usize = with_locked_ledger_if_changed(&ledger_path, |ledger| {
+        Ok::<_, LedgerError>((ledger.files.len(), false))
+    })
+    .unwrap();
+    assert_eq!(count, 0);
+    assert!(
+        !ledger_path.exists(),
+        "unchanged callback must not create ledger.json"
+    );
+
+    let saved: usize = with_locked_ledger_if_changed(&ledger_path, |ledger| {
+        ledger.record_file(
+            "Content/Paks/Mod_P.pak",
+            DeployedFile::new("mod-a", "abcd"),
+        );
+        Ok::<_, LedgerError>((ledger.files.len(), true))
+    })
+    .unwrap();
+    assert_eq!(saved, 1);
+    assert!(ledger_path.is_file());
+
+    let reloaded = DeploymentLedger::load(&ledger_path).unwrap();
+    assert!(reloaded.contains_rel_path("Content/Paks/Mod_P.pak"));
 }

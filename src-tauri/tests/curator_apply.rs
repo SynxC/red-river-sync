@@ -196,7 +196,7 @@ fn apply_curator_mod_update_succeeds_cleans_old_files_and_persists_draft() {
     let v1_entry = pak_mod_entry(&v1_sha, "1.0.0", 769, "paks");
     stage_and_deploy_mod(&v1_zip, &v1_sha, &v1_entry, &install, &layout, &mut ledger).unwrap();
 
-    assert!(install.mods_dir.join("DrugsOld_P.pak").is_file());
+    assert!(install.paks_dir.join("DrugsOld_P.pak").is_file());
 
     let manifest = sample_manifest(v1_entry);
     let draft = CuratorDraft::from_remote(&manifest);
@@ -219,8 +219,8 @@ fn apply_curator_mod_update_succeeds_cleans_old_files_and_persists_draft() {
     .unwrap();
 
     // Old file removed, new file deployed
-    assert!(!install.mods_dir.join("DrugsOld_P.pak").exists());
-    assert!(install.mods_dir.join("DrugsNew_P.pak").is_file());
+    assert!(!install.paks_dir.join("DrugsOld_P.pak").exists());
+    assert!(install.paks_dir.join("DrugsNew_P.pak").is_file());
 
     // Archive cached under archives/<sha256>
     assert!(layout.archives_dir().join(&v2_sha).is_file());
@@ -301,8 +301,8 @@ fn apply_curator_mod_update_rejects_layout_mismatch_without_mutating_state() {
     }
 
     // Game dir, ledger, and draft file untouched
-    assert!(install.mods_dir.join("DrugsOld_P.pak").is_file());
-    assert!(!install.mods_dir.join("Something_P.pak").exists());
+    assert!(install.paks_dir.join("DrugsOld_P.pak").is_file());
+    assert!(!install.paks_dir.join("Something_P.pak").exists());
     assert_eq!(ledger, ledger_before);
     assert!(!layout.curator_draft_path().exists());
 }

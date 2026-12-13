@@ -147,7 +147,7 @@ fn full_round_trip_deploy_enable_vanilla_mode_and_restore() {
     // Game dir is completely clean
     let win64_dir = install.ue4ss_dir.parent().unwrap();
     assert!(!win64_dir.join("dwmapi.dll").exists());
-    assert!(!install.mods_dir.join("TacticalAI_P.pak").exists());
+    assert!(!install.paks_dir.join("TacticalAI_P.pak").exists());
     assert!(!install.logic_mods_dir.join("NVGLogic.pak").exists());
     assert!(!install.ue4ss_dir.join("UE4SS.dll").exists());
     assert!(!install.ue4ss_dir.join("Mods/mods.txt").exists());
@@ -159,7 +159,7 @@ fn full_round_trip_deploy_enable_vanilla_mode_and_restore() {
     assert!(staged_ue4ss.join("dwmapi.dll").is_file());
     assert!(!layout
         .vanilla_snapshot_dir()
-        .join("Content/Paks/~mods/TacticalAI_P.pak")
+        .join("Content/Paks/TacticalAI_P.pak")
         .exists());
 
     // 7. Reload ledger and Disable Vanilla Mode
@@ -175,7 +175,7 @@ fn full_round_trip_deploy_enable_vanilla_mode_and_restore() {
 
     // Everything is fully restored byte-for-byte
     assert_eq!(
-        fs::read(install.mods_dir.join("TacticalAI_P.pak")).unwrap(),
+        fs::read(install.paks_dir.join("TacticalAI_P.pak")).unwrap(),
         b"ai-pak"
     );
     assert_eq!(
@@ -301,5 +301,5 @@ fn deployers_reject_writes_while_vanilla_mode_is_active() {
     )
     .unwrap_err();
     assert!(matches!(err, DeployError::VanillaModeActive));
-    assert!(!install.mods_dir.join("ModA_P.pak").exists());
+    assert!(!install.paks_dir.join("ModA_P.pak").exists());
 }

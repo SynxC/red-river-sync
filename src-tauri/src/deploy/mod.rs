@@ -14,7 +14,10 @@ use crate::mods_txt::ModsTxtError;
 use crate::staging::{sha256_file, StagingError};
 
 pub use config::{deploy_synced_config, ConfigDeployOutcome, ConfigPolicy};
-pub use pak::{deploy_pak_mod, PakTarget};
+pub use pak::{
+    deploy_pak_mod, is_vanilla_or_merged_pak_stem, migrate_legacy_paks_mods_to_paks_dir,
+    LegacyPakMigrationReport, PakTarget,
+};
 pub use ue4ss::{
     deploy_lua_mod, deploy_ue4ss_runtime, deploy_ue4ss_runtime_with_options, LuaModSpec,
     Ue4ssDeployOptions, UE4SS_MOD_ID,
@@ -32,6 +35,10 @@ pub enum DeployError {
     NoMatchingFiles(PathBuf),
     #[error("unsupported file for deployment: {0}")]
     UnsupportedFile(PathBuf),
+    #[error("refusing to overwrite protected vanilla or merged PAK file: {0}")]
+    ProtectedPakFile(PathBuf),
+    #[error("duplicate PAK filename collision within a single install rule: {0}")]
+    FilenameCollision(String),
     #[error("deployed target is outside game project directory: {0}")]
     OutsideProjectDir(PathBuf),
     #[error("missing required UE4SS runtime entry: {0}")]

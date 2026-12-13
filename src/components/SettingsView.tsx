@@ -211,17 +211,17 @@ export function SettingsView() {
               </button>
               <button
                 type="button"
-                disabled={
-                  !(
-                    directoryStatus?.mods_dir_exists ||
-                    directoryStatus?.paks_dir_exists
-                  )
-                }
+                disabled={!directoryStatus?.paks_dir_exists}
                 onClick={() => void openDirectory("paks_mods")}
+                title={
+                  directoryStatus?.paks_dir_exists
+                    ? `Open ${directoryStatus.paks_dir}`
+                    : "Paks folder does not exist yet"
+                }
                 className="px-2.5 py-1 rounded-lg border border-white/10 text-[11px] text-zinc-300 hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
               >
                 <FolderOpen className="w-3 h-3" />
-                <span>Paks (~mods)</span>
+                <span>Paks</span>
               </button>
               <button
                 type="button"

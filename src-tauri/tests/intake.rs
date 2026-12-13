@@ -118,7 +118,7 @@ fn ingests_matching_dropped_zip_caches_stages_deploys_and_records_ledger() {
 
     // Deployed files exist in GameInstall
     assert_eq!(
-        fs::read(install.mods_dir.join("Tactical_P.pak")).unwrap(),
+        fs::read(install.paks_dir.join("Tactical_P.pak")).unwrap(),
         b"pak-bytes"
     );
     assert_eq!(
@@ -141,7 +141,7 @@ fn ingests_matching_dropped_zip_caches_stages_deploys_and_records_ledger() {
         .expect("mod should be recorded in ledger.mods");
     assert_eq!(deployed_mod.version, "2.1.0");
     assert_eq!(deployed_mod.sha256, archive_sha);
-    assert!(ledger.contains_rel_path("Content/Paks/~mods/Tactical_P.pak"));
+    assert!(ledger.contains_rel_path("Content/Paks/Tactical_P.pak"));
     assert!(ledger.contains_rel_path("Content/Paks/LogicMods/LogicHelper.pak"));
     assert!(ledger.contains_rel_path("Binaries/Win64/ue4ss/Mods/TacticalLua/scripts/main.lua"));
     assert_eq!(result.deployed_files.len(), 3);
@@ -285,10 +285,10 @@ fn ingests_matching_dropped_7z_archive() {
     assert_eq!(result.mod_id, "realism");
     assert_eq!(result.sha256, archive_sha);
     assert_eq!(
-        fs::read(install.mods_dir.join("Realism_P.pak")).unwrap(),
+        fs::read(install.paks_dir.join("Realism_P.pak")).unwrap(),
         b"7z-pak-data"
     );
-    assert!(ledger.contains_rel_path("Content/Paks/~mods/Realism_P.pak"));
+    assert!(ledger.contains_rel_path("Content/Paks/Realism_P.pak"));
     assert_eq!(ledger.mods["realism"].version, "1.4.0");
 }
 
@@ -328,8 +328,8 @@ fn upgrading_mod_via_intake_removes_orphaned_files_from_previous_version() {
 
     let mut ledger = DeploymentLedger::default();
     ingest_dropped_archive(&v1_zip, &v1_manifest, &install, &layout, &mut ledger).unwrap();
-    assert!(install.mods_dir.join("OldName_v1_P.pak").is_file());
-    assert!(ledger.contains_rel_path("Content/Paks/~mods/OldName_v1_P.pak"));
+    assert!(install.paks_dir.join("OldName_v1_P.pak").is_file());
+    assert!(ledger.contains_rel_path("Content/Paks/OldName_v1_P.pak"));
 
     // Upgrade to v2 with a renamed pak file
     let v2_zip = tmp.path().join("pack_v2.zip");
@@ -362,13 +362,13 @@ fn upgrading_mod_via_intake_removes_orphaned_files_from_previous_version() {
 
     ingest_dropped_archive(&v2_zip, &v2_manifest, &install, &layout, &mut ledger).unwrap();
 
-    assert!(!install.mods_dir.join("OldName_v1_P.pak").exists());
-    assert!(!ledger.contains_rel_path("Content/Paks/~mods/OldName_v1_P.pak"));
+    assert!(!install.paks_dir.join("OldName_v1_P.pak").exists());
+    assert!(!ledger.contains_rel_path("Content/Paks/OldName_v1_P.pak"));
     assert_eq!(
-        fs::read(install.mods_dir.join("NewName_v2_P.pak")).unwrap(),
+        fs::read(install.paks_dir.join("NewName_v2_P.pak")).unwrap(),
         b"v2-bytes"
     );
-    assert!(ledger.contains_rel_path("Content/Paks/~mods/NewName_v2_P.pak"));
+    assert!(ledger.contains_rel_path("Content/Paks/NewName_v2_P.pak"));
     assert_eq!(ledger.mods["weapons"].version, "2.0.0");
     assert_eq!(ledger.mods["weapons"].sha256, v2_sha);
 }
