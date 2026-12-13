@@ -12,7 +12,8 @@ use crate::adopt::{
 };
 use crate::curator::{
     check_squad_pack_updates, export_squad_pack_with_ledger as run_export_squad_pack_with_ledger,
-    select_candidate_files, CuratorUpdateReport, ExportSquadPackReport, ExportSquadPackRequest,
+    prepare_squad_pack_export, select_candidate_files, CuratorUpdateReport, ExportSquadPackReport,
+    ExportSquadPackRequest, PrepareSquadPackRequest,
 };
 use crate::curator_apply::{
     add_mod_to_curator_draft as run_add_mod_to_curator_draft,
@@ -31,7 +32,10 @@ use crate::downloads_watcher::{
     resolve_downloads_dir, start_downloads_watcher as run_start_downloads_watcher,
     DownloadsWatcherHandle, DownloadsWatcherParams, DownloadsWatcherStatus, WatcherConfig,
 };
-use crate::github::GitHubFetcher;
+use crate::github::{
+    parse_github_repo_target, publish_prepared_squad_pack_with_transport, GitHubFetcher,
+    PublishError, PublishSquadPackReport, PublishSquadPackRequest, ReqwestTransport,
+};
 use crate::intake::{
     download_and_deploy_mod, ingest_dropped_archive_with_progress,
     ingest_existing_local_archives as run_ingest_existing_local_archives, IntakeResult,
@@ -1315,6 +1319,52 @@ pub async fn export_squad_pack(
     })
     .await
     .map_err(|err| format!("Squad Pack export task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn publish_squad_pack_to_github(
+    app: AppHandle,
+    manifest: SquadPackManifest,
+    request: PublishSquadPackRequest,
+) -> Result<PublishSquadPackReport, String> {
+    let ctx = load_command_context(&app)?;
+    let repo_url = ctx
+        .settings
+        .squad_pack_url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .ok_or_else(|| "Squad Pack GitHub URL is not configured in Settings.".to_string())?;
+    let github_pat = ctx.settings.github_pat.clone();
+
+    if github_pat.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err(PublishError::MissingGitHubPat.to_string());
+    }
+    parse_github_repo_target(&repo_url)
+        .map_err(|_| PublishError::InvalidRepoUrl(repo_url.clone()).to_string())?;
+
+    let prepare_req = PrepareSquadPackRequest {
+        pack_version: request.pack_version.clone(),
+        tested_steam_build_id: request.tested_steam_build_id.clone(),
+    };
+    let prepared = tokio::task::spawn_blocking(move || {
+        let ledger =
+            DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+        prepare_squad_pack_export(&manifest, &ctx.install, Some(&ledger), &prepare_req)
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("Squad Pack publish preparation task failed: {err}"))??;
+
+    let transport = Arc::new(ReqwestTransport::new().map_err(|err| err.to_string())?);
+    publish_prepared_squad_pack_with_transport(
+        &repo_url,
+        github_pat.as_deref(),
+        prepared,
+        request.commit_message.as_deref(),
+        transport,
+    )
+    .await
+    .map_err(|err| err.to_string())
 }
 
 #[tauri::command]

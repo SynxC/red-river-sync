@@ -38,6 +38,8 @@ import {
   type NxmProtocolStatus,
   type NxmRegistrationResult,
   type PlatformInfo,
+  type PublishSquadPackReport,
+  type PublishSquadPackRequest,
   type QuarantineReport,
   type RecentDownloadFile,
   type ResetModTrackingReport,
@@ -332,6 +334,16 @@ export const tauriApi = {
     request: ExportSquadPackRequest,
   ): Promise<ExportSquadPackReport> {
     return invoke<ExportSquadPackReport>("export_squad_pack", {
+      manifest,
+      request,
+    });
+  },
+
+  publishSquadPackToGitHub(
+    manifest: SquadPackManifest,
+    request: PublishSquadPackRequest,
+  ): Promise<PublishSquadPackReport> {
+    return invoke<PublishSquadPackReport>("publish_squad_pack_to_github", {
       manifest,
       request,
     });

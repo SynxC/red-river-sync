@@ -44,6 +44,8 @@ import {
   type NxmLink,
   type NxmProtocolStatus,
   type PlatformInfo,
+  type PublishSquadPackReport,
+  type PublishSquadPackRequest,
   type RecentDownloadFile,
   type SquadPackManifest,
   type SyncReport,
@@ -179,6 +181,8 @@ interface AppState {
   curatorLayoutMismatches: Record<string, InstallRuleMismatch>;
   lastExportReport: ExportSquadPackReport | null;
   exportingSquadPack: boolean;
+  lastPublishReport: PublishSquadPackReport | null;
+  publishingSquadPack: boolean;
 
   launchPreflight: LaunchPreflightReport | null;
   launchingGame: boolean;
@@ -256,6 +260,9 @@ interface AppState {
   exportSquadPack: (
     request: ExportSquadPackRequest,
   ) => Promise<ExportSquadPackReport | null>;
+  publishSquadPackToGitHub: (
+    request: PublishSquadPackRequest,
+  ) => Promise<PublishSquadPackReport | null>;
 
   requestLaunchGame: () => Promise<void>;
   confirmLaunchGame: () => Promise<void>;
@@ -367,6 +374,8 @@ export const useAppStore = create<AppState>((set, get) => {
   curatorLayoutMismatches: {},
   lastExportReport: null,
   exportingSquadPack: false,
+  lastPublishReport: null,
+  publishingSquadPack: false,
 
   launchPreflight: null,
   launchingGame: false,
@@ -1868,6 +1877,45 @@ export const useAppStore = create<AppState>((set, get) => {
       return null;
     } finally {
       set({ exportingSquadPack: false });
+    }
+  },
+
+  publishSquadPackToGitHub: async (request) => {
+    const manifest = get().manifest;
+    if (!manifest) {
+      get().pushToast(
+        "warning",
+        "Load a Squad Pack manifest before publishing.",
+      );
+      return null;
+    }
+    if (!isTauriRuntime()) return null;
+
+    set({ publishingSquadPack: true, lastError: null });
+    try {
+      const report = await tauriApi.publishSquadPackToGitHub(manifest, request);
+      if (get().curatorDraft) {
+        await tauriApi.discardCuratorDraft().catch(() => {});
+      }
+      set({
+        lastPublishReport: report,
+        curatorDraft: null,
+        staleDraftDismissed: false,
+      });
+      const count = report.exported_configs.length;
+      get().pushToast(
+        "success",
+        `Published Squad Pack v${report.pack_version} to ${report.owner}/${report.repo}@${report.branch} (${count} Synced Config${count === 1 ? "" : "s"}).`,
+      );
+      await get().refreshSquadPack();
+      return report;
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+      return null;
+    } finally {
+      set({ publishingSquadPack: false });
     }
   },
 

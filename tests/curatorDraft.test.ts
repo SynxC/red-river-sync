@@ -3,8 +3,11 @@ import { describe, it } from "node:test";
 
 import {
   createCuratorDraft,
+  defaultPublishCommitMessage,
+  getGitHubPublishReadiness,
   isDraftPublishedOnRemote,
   isDraftStale,
+  isPublishableGitHubUrl,
   nextModLoadOrder,
   parseNexusModUrl,
   resolveActiveManifest,
@@ -206,5 +209,101 @@ describe("Draft pre-export summary & version bump (C4)", () => {
     assert.equal(suggestNextPackVersion("v2.3.4", false), "v2.3.5");
     assert.equal(suggestNextPackVersion("v2.3.4", true), "v2.4.0");
     assert.equal(suggestNextPackVersion("custom-tag", true), "custom-tag");
+  });
+});
+
+describe("GitHub Publish helpers (R4)", () => {
+  it("defaultPublishCommitMessage formats pack versions without double-v prefixes", () => {
+    assert.equal(
+      defaultPublishCommitMessage("1.2.0"),
+      "Publish Squad Pack v1.2.0",
+    );
+    assert.equal(
+      defaultPublishCommitMessage("v1.2.0"),
+      "Publish Squad Pack v1.2.0",
+    );
+    assert.equal(
+      defaultPublishCommitMessage("  V2.0.1  "),
+      "Publish Squad Pack v2.0.1",
+    );
+    assert.equal(defaultPublishCommitMessage("   "), "Publish Squad Pack");
+  });
+
+  it("isPublishableGitHubUrl accepts github.com and raw.githubusercontent.com repo URLs only", () => {
+    assert.equal(isPublishableGitHubUrl("https://github.com/squad/pack"), true);
+    assert.equal(
+      isPublishableGitHubUrl("https://github.com/squad/pack/tree/main"),
+      true,
+    );
+    assert.equal(
+      isPublishableGitHubUrl(
+        "https://github.com/squad/pack/blob/release/manifest.json",
+      ),
+      true,
+    );
+    assert.equal(
+      isPublishableGitHubUrl(
+        "https://raw.githubusercontent.com/squad/pack/main/manifest.json",
+      ),
+      true,
+    );
+
+    assert.equal(isPublishableGitHubUrl(null), false);
+    assert.equal(isPublishableGitHubUrl(""), false);
+    assert.equal(isPublishableGitHubUrl("sandbox://demo-pack"), false);
+    assert.equal(isPublishableGitHubUrl("https://example.com/squad/pack"), false);
+    assert.equal(isPublishableGitHubUrl("https://github.com/only-owner"), false);
+    assert.equal(
+      isPublishableGitHubUrl("https://github.com/squad/pack/issues/1"),
+      false,
+    );
+    assert.equal(
+      isPublishableGitHubUrl("https://raw.githubusercontent.com/squad/pack"),
+      false,
+    );
+  });
+
+  it("getGitHubPublishReadiness enforces PAT, URL, version, build ID, and U3 compatibility", () => {
+    const base = {
+      hasManifest: true,
+      squadPackUrl: "https://github.com/squad/pack",
+      githubPat: "github_pat_123",
+      packVersion: "1.2.0",
+      testedSteamBuildId: "19001234",
+      hasUe4ssIncompatible: false,
+      busy: false,
+    };
+
+    assert.deepEqual(getGitHubPublishReadiness(base), {
+      canPublish: true,
+      reason: null,
+    });
+
+    const missingPat = getGitHubPublishReadiness({ ...base, githubPat: "  " });
+    assert.equal(missingPat.canPublish, false);
+    assert.match(missingPat.reason ?? "", /Contents: Read & Write/);
+
+    const incompatible = getGitHubPublishReadiness({
+      ...base,
+      hasUe4ssIncompatible: true,
+    });
+    assert.equal(incompatible.canPublish, false);
+    assert.match(incompatible.reason ?? "", /UE4SS/i);
+
+    const sandbox = getGitHubPublishReadiness({
+      ...base,
+      squadPackUrl: "sandbox://demo-pack",
+    });
+    assert.equal(sandbox.canPublish, false);
+    assert.match(sandbox.reason ?? "", /Sandbox/i);
+
+    const emptyVersion = getGitHubPublishReadiness({
+      ...base,
+      packVersion: " ",
+    });
+    assert.equal(emptyVersion.canPublish, false);
+
+    const busy = getGitHubPublishReadiness({ ...base, busy: true });
+    assert.equal(busy.canPublish, false);
   });
 });

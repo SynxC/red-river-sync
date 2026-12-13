@@ -189,6 +189,7 @@ pub fn run() {
             commands::add_mod_to_curator_draft,
             commands::remove_added_mod_from_curator_draft,
             commands::export_squad_pack,
+            commands::publish_squad_pack_to_github,
             commands::check_launch_preflight,
             commands::launch_game,
             commands::get_app_version,
