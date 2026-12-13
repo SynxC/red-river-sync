@@ -312,6 +312,103 @@ flowchart TD
 
 ---
 
+# Reliability, Direct GitHub Publishing & Mod Toggles — Implementation Tickets (v0.4.0)
+
+Fixes real-world mod-loading and sync friction discovered during live co-op playtesting: top-level `Content/Paks/` deployment for **IRR Mod Merger** compatibility, automatic detection of manually deleted mods, pre-queue local archive reuse (no redundant downloads), one-click **Publish to GitHub** in Curator Mode, and mod on/off toggles (both Curator pack-wide and per-player local with launch warnings).
+
+**Constraints:**
+- Keep `manifest.json` at `schema_version: 1`; any new `ModEntry` field (`optional`) must default cleanly (`false`) so existing manifests and v0.3.x clients stay compatible.
+- Never let Quarantine or PAK deployment touch vanilla game paks (`global.*`, `pakchunk0*`, `*-Windows.*`, `*-WindowsNoEditor.*`) or merger outputs (`pakchunk999-irrmm*`).
+- All ledger/file mutations must refuse when **Vanilla Mode** is active.
+- Reuse existing `squad_pack_url`, `github_pat`, and `downloads_dir_override` settings.
+
+```mermaid
+flowchart TD
+    R1["R1: Deploy paks_mods to Content/Paks + ~mods Migration"]
+    R2["R2: Automatic Ledger Reconciliation + Settings Cache/Reset"]
+    R3["R3: Pre-Queue Local Archive Auto-Detection"]
+    R4["R4: One-Click Publish Squad Pack to GitHub"]
+    R5["R5: Mod On/Off Toggles + Launch Warning"]
+
+    R1 --> R2
+    R1 --> R5
+    R2 --> R5
+    R4
+    R3
+```
+
+Recommended order: **R1 → R2 → R3 → R4 → R5** (R3 and R4 have no blockers and can run in parallel with R1/R2).
+
+---
+
+## R1 — Deploy `paks_mods` Directly to `Content/Paks/` + Seamless `~mods/` Migration
+- **Blocked by:** None
+- **Scope:**
+  - **Deploy target (`src-tauri/src/deploy/pak.rs`):** Keep `"paks_mods"` as the JSON enum value (`schema_version: 1` unchanged), but deploy `PakTarget::PaksMods` directly into `install.paks_dir` (`Content/Paks/`) instead of `install.mods_dir` (`Content/Paks/~mods/`) so **IRR Mod Merger** always sees every PAK mod.
+  - **Flat PAK deployment + vanilla guard:** Deploy `.pak`/`.ucas`/`.utoc` files flat into top-level `Content/Paks/` by filename (rejecting filename collisions within a single rule), and refuse to overwrite vanilla game paks (`global.*`, `pakchunk0*`, `*-Windows.*`, `*-WindowsNoEditor.*`) or merger output (`pakchunk999-irrmm*`). Share one `is_vanilla_or_merged_pak_stem` helper between `deploy/pak.rs` and `adopt.rs`.
+  - **Automatic `~mods/` migration:** Add `migrate_legacy_paks_mods_to_paks_dir(install, ledger)` run when Vanilla Mode is off (before diff/sync): moves any ledger-tracked `.pak`/`.ucas`/`.utoc` files under `Content/Paks/~mods/` up to `Content/Paks/<filename>` (skipping/failing safely if a vanilla pak would collide), updates `ledger.files` keys, prunes `~mods/` if empty, and clears `ledger.merge_fingerprint` so the user is prompted to re-run **IRR Mod Merger** once.
+  - **Backwards-compatible adoption (`src-tauri/src/adopt.rs`):** When Tier-1 `expected_files` points to `Content/Paks/~mods/<file>` (from an older manifest) and the file isn't there, fall back to checking `Content/Paks/<file>` (still verifying SHA-256).
+  - **Quarantine safety (`src-tauri/src/quarantine.rs`):** Keep Quarantine out of top-level `Content/Paks/` so future Steam patches adding vanilla/DLC `.pak` files can never be quarantined; continue scanning `~mods/`, `LogicMods/`, and `ue4ss/`.
+  - **UI & Sandbox:** Relabel **Paks (~mods)** quick-folder buttons in `SyncView` and `SettingsView` to **Paks**, have `open_known_directory(KnownDirectoryTarget::PaksMods)` open `install.paks_dir` directly, and update `src-tauri/src/platform/macos.rs` and `docs/SPEC.md`.
+- **Done when:** Integration tests verify flat deployment into `Content/Paks/`, vanilla/merged pak overwrite rejection, seamless `~mods/` → `Content/Paks/` ledger migration (clearing `merge_fingerprint` and round-tripping Vanilla Mode cleanly), and Tier-1 `expected_files` fallback from `~mods/` to `Content/Paks/`.
+
+## R2 — Automatic Ledger Reconciliation & Settings Maintenance Controls
+- **Blocked by:** R1
+- **Scope:**
+  - **Reconciliation (`src-tauri/src/ledger.rs` or `diff.rs`):** Add `reconcile_ledger_with_disk(install, manifest, ledger) -> ReconcileReport` (no-op while `ledger.vanilla_mode == true`):
+    - Checks `install.project_dir.join(rel_path).is_file()` for every entry in `ledger.files` (fast `stat` checks, no hashing).
+    - Removes missing paths from `ledger.files`.
+    - For any `mod_id` (excluding `"shared"`) missing one or more owned files: drops `ledger.mods[mod_id]` (all files missing → **Missing**; partial files missing → **Outdated** via existing `diff.rs` branch) and clears `ledger.merge_fingerprint` if that mod has `requires_merge: true`.
+    - For `"ue4ss"`: if `Binaries/Win64/dwmapi.dll` or `Binaries/Win64/ue4ss/UE4SS.dll` is missing on disk, drops `ledger.mods["ue4ss"]`.
+    - For merged output: if `ledger.merge_fingerprint.is_some()` and `pakchunk999-irrmm_P.pak` is missing from `install.paks_dir`, clears `ledger.merge_fingerprint`.
+    - Persists `ledger.json` only when reconciliation removed or cleared state.
+  - **Integration:** Run reconciliation before diff/scan (`fetch_squad_pack`, `compute_sync_diff`, `scan_existing_mods`) and relabel **Scan Existing Mods** → **Rescan Game Folder** so one click catches both deleted and newly added mods.
+  - **Settings Maintenance controls:** Add two confirmation-gated buttons in **Settings** (disabled while Vanilla Mode is active):
+    - **Clear Download Cache** (`clear_archive_cache`: deletes `archives/` only, keeping tracked state intact).
+    - **Reset Mod Tracking** (`reset_mod_tracking`: deletes `ledger.json` and `staged/`, preserving `settings.json` and `backups/`).
+- **Done when:** Rust tests verify full mod deletion → **Missing**, partial deletion → **Outdated**, UE4SS deletion → `Ue4ssStatus::Missing`, merged pak deletion → `merge_required = true`, Vanilla Mode skipped cleanly, and both Maintenance commands refuse in Vanilla Mode and leave `settings.json` untouched.
+
+## R3 — Pre-Queue Local Archive Auto-Detection
+- **Blocked by:** None
+- **Scope:**
+  - **Pre-queue local scan (Rust):** Add `ingest_existing_local_archives(manifest, queued_mod_ids, downloads_dir, install, layout, sink)` executed when **Update All** or single-mod **Update** starts — **before** opening any Nexus browser tabs or starting `start_downloads_watcher`.
+  - Check both:
+    1. `layout.archives_dir().join(expected_sha256)` (verifying hash), and
+    2. Existing completed `.zip`/`.7z`/`.rar` files in the resolved `Downloads` folder (`downloads_dir_override` or OS default, ignoring `.crdownload`/`.part`/`.tmp`), matching by exact SHA-256 against all queued **Mod Entries**.
+  - Immediately stage & deploy every local match (emitting U1 `mod-update-progress` stages) and return `{ ingested: Vec<IntakeResult>, failed: Vec<LocalArchiveFailure>, remaining_mod_ids: Vec<String> }`.
+  - **Frontend (`useAppStore.ts`):** Mark locally ingested items `done` in the **Update Queue**, refresh the diff, and only start `start_downloads_watcher` + open a Nexus page for `remaining_mod_ids`. If every queued mod was matched locally, open zero browser tabs and show a summary toast.
+- **Done when:** Rust tests verify pre-existing matching archives in `Downloads/` and `archives/` are ingested without starting the watcher, unmatched files and `.crdownload`/`.part`/`.tmp` files are ignored, and `remaining_mod_ids` contains only mods not found locally.
+
+## R4 — One-Click Publish Squad Pack to GitHub (Curator Tools)
+- **Blocked by:** None
+- **Scope:**
+  - **Shared export prep (`src-tauri/src/curator.rs`):** Extract `prepare_squad_pack_export(manifest, install, ledger, request)` producing the validated `manifest.json` bytes, planned **Synced Config** payloads, `expected_files` fingerprints, and U3 UE4SS compatibility report so Local Export and GitHub Publish share one exact code path.
+  - **GitHub Git Data API publisher (`src-tauri/src/github.rs`):**
+    - Add `parse_github_repo_target(url) -> Result<GitHubRepoTarget { owner, repo, branch: Option<String> }, FetchError>` and extend `HttpTransport` (or add a dedicated `GitHubApiTransport` trait) with `GET`, `POST`, and `PATCH` JSON support so publishing is 100% unit-testable with a mock transport.
+    - `publish_squad_pack_to_github`: refuses if `github_pat` is missing or if U3 reports incompatible UE4SS requirements; resolves default branch if omitted in URL (`GET /repos/{owner}/{repo}`); fetches `GET /git/ref/heads/{branch}` → `head_sha` and `GET /git/commits/{head_sha}` → `base_tree`; creates blobs (`POST /git/blobs`) for `manifest.json` + all exported configs; creates tree (`POST /git/trees`), creates **one atomic commit** (`POST /git/commits` with editable commit message), and fast-forwards the branch (`PATCH /git/refs/heads/{branch}`, `force: false`, failing safely with a clear conflict message if the remote moved).
+  - **Command & UI (`commands.rs`, `CuratorView.tsx`):** Expose `publish_squad_pack_to_github` alongside `export_squad_pack`. In **Curator View**, show **Publish to GitHub** next to **Export to Local Folder** with an editable commit message (default `Publish Squad Pack v<version>`), fine-grained PAT scope hint (`Contents: Read & Write`), clickable GitHub commit URL on success, and automatic Curator Draft clear + remote pack refresh after publishing.
+- **Done when:** Mock-transport Rust tests verify single-commit Git Data API payload sequence (blobs → tree → commit → ref patch), non-fast-forward conflict handling, missing PAT / 401 / 403 errors, U3 incompatibility refusal, and shared validation parity with local export.
+
+## R5 — Mod On/Off Toggles (Curator Pack Toggle + Per-Player Local Toggle with Launch Warning)
+- **Blocked by:** R1, R2
+- **Scope:**
+  - **Schema (`schema_version: 1`):** Add `#[serde(default, skip_serializing_if = "is_false")] pub optional: bool` on `ModEntry` (Rust + TS; defaults to `false` = required for co-op). Add `#[serde(default)] pub locally_disabled_mods: BTreeSet<String>` on `DeploymentLedger`.
+  - **Per-player local toggle (`set_local_mod_enabled(manifest, mod_id, enabled)`):**
+    - Refuses in Vanilla Mode.
+    - Turning **off**: removes ledger-owned files for `mod_id`, prunes empty dirs, sets `<ModFolder> : 0` in `mods.txt` for UE4SS mods, **keeps staged files in `staged/` intact** for instant re-enable, adds `mod_id` to `ledger.locally_disabled_mods`, and clears `merge_fingerprint` if `requires_merge`.
+    - Turning **on**: removes `mod_id` from `ledger.locally_disabled_mods` and restores files from staged `source_path` (or cached archive) if available, re-enabling `mods.txt` and clearing `merge_fingerprint` if `requires_merge`; if never staged, leaves it as **Missing** for normal install.
+  - **Diff & Steam Launch Guard (`diff.rs`, `launch.rs`):**
+    - Track `locally_disabled_required_mods` (enabled `ModEntry` with `optional == false` present in `ledger.locally_disabled_mods`): marks `is_clean = false` and emits `LaunchWarningKind::RequiredModsDisabled` in `evaluate_launch_preflight` before launching the game (soft warning — user can still click **Launch Anyway** for solo play).
+    - Mods with `optional == true` in `ledger.locally_disabled_mods`: excluded from `missing_mods`, `outdated_mods`, and `config_drifts` so `is_clean` stays `true` with zero launch warnings.
+    - **Curator-disabled mod cleanup:** Add `disabled_mods_to_clean: Vec<String>` in `SyncReport` for any mod with `enabled == false` in `manifest.mods` that still has ledger-owned files on disk, plus a cleanup command/action so squad members remove files when the Curator turns a mod off in the Squad Pack.
+  - **UI (`ModsView.tsx`, `CuratorView.tsx`, `SyncView.tsx`):**
+    - **Mods View:** per-mod local On/Off toggle switch, `Optional` badge for `optional: true` mods, and `Required · Disabled locally` warning pill when a required mod is toggled off.
+    - **Curator Mode:** controls in the **Curator Draft** to toggle each mod's pack-wide `enabled` state and `optional` (Client-side / Optional) flag (plus `optional` checkbox in **Add Mod Entry**).
+    - **Sync View:** show disabled-mod cleanup prompt when `disabled_mods_to_clean` is non-empty, and display `Required Mods Disabled` in the launch pre-flight modal when triggered.
+- **Done when:** Rust integration tests cover: local toggle off → on instant restore from staging (both PAK and UE4SS `mods.txt`), `optional: true` disabled locally stays `is_clean` with no launch warning, `optional: false` disabled locally triggers `LaunchWarningKind::RequiredModsDisabled`, Merge Input toggle clears `merge_fingerprint`, and Curator-disabled mod cleanup removes stale files from disk and ledger cleanly.
+
+---
+
 ## Deferred (follow-up)
 - **Explicit UE4SS target folder:** an optional `install_rules[].target_folder` so flat archives (`Scripts/` at the archive root) can deploy to the right `ue4ss/Mods/<Folder>/`. Older clients ignore unknown fields and would deploy to `ue4ss/Mods/<mod-id>/`, so this needs a minimum-app-version gate in the manifest first.
 - **Staging Area pruning:** remove staged versions and cached archives no longer referenced by the active **Squad Pack**, the **Curator Draft**, or the **Deployment Ledger**.
