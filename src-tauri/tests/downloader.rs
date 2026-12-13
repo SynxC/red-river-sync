@@ -402,7 +402,7 @@ async fn full_download_and_deploy_emits_progress_stages_in_order() {
     assert_eq!(result.mod_id, "tactical-optics");
     assert_eq!(result.sha256, expected_sha);
     assert_eq!(
-        fs::read(install.mods_dir.join("Optics_P.pak")).unwrap(),
+        fs::read(install.paks_dir.join("Optics_P.pak")).unwrap(),
         b"optics-pak-data"
     );
 
@@ -698,7 +698,7 @@ async fn real_reqwest_transport_streams_large_archive_over_local_http_without_bl
 
     assert_eq!(result.sha256, expected_sha);
     assert_eq!(
-        fs::read(install.mods_dir.join("LargeMod_P.pak")).unwrap(),
+        fs::read(install.paks_dir.join("LargeMod_P.pak")).unwrap(),
         large_pak
     );
     assert!(

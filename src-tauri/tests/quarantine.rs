@@ -161,3 +161,34 @@ fn restores_quarantined_files_back_into_game_directory() {
     assert_eq!(fs::read(&lua).unwrap(), b"print('hi')");
     assert!(list_quarantined_files(&backup_dir).unwrap().is_empty());
 }
+
+#[test]
+fn quarantine_never_scans_or_moves_top_level_content_paks() {
+    let temp = TempDir::new().unwrap();
+    let install = create_mock_game_dir(temp.path()).unwrap();
+    let layout = AppDataLayout::new(temp.path().join("RedRiverSync"));
+    let ledger = DeploymentLedger::default();
+
+    // Top-level Content/Paks files (vanilla, future Steam DLC, merger output, loose paks)
+    fs::write(install.paks_dir.join("global.utoc"), b"global").unwrap();
+    fs::write(install.paks_dir.join("pakchunk0-Windows.pak"), b"vanilla").unwrap();
+    fs::write(install.paks_dir.join("DLC_NewMap_P.pak"), b"dlc").unwrap();
+    fs::write(install.paks_dir.join("pakchunk999-irrmm_P.pak"), b"merged").unwrap();
+
+    // Unmanaged file in legacy ~mods/ must still be detected & quarantined
+    fs::write(install.mods_dir.join("OldManual_P.pak"), b"old-manual").unwrap();
+
+    let unmanaged = detect_unmanaged_files(&install, &ledger).unwrap();
+    assert_eq!(unmanaged, vec![PathBuf::from("Content/Paks/~mods/OldManual_P.pak")]);
+
+    let report =
+        quarantine_unmanaged_files(&install, &ledger, &layout.pre_existing_backup_dir()).unwrap();
+    assert_eq!(
+        report.quarantined_files,
+        vec![PathBuf::from("Content/Paks/~mods/OldManual_P.pak")]
+    );
+    assert!(install.paks_dir.join("global.utoc").is_file());
+    assert!(install.paks_dir.join("pakchunk0-Windows.pak").is_file());
+    assert!(install.paks_dir.join("DLC_NewMap_P.pak").is_file());
+    assert!(install.paks_dir.join("pakchunk999-irrmm_P.pak").is_file());
+}

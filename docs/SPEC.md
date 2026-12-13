@@ -14,8 +14,8 @@
 ### In Scope (v1)
 - **Squad Pack sync:** Fetch `manifest.json` + **Synced Configs** from a public GitHub repo (optional PAT field in Settings for private repos).
 - **Free-account Nexus Mods downloads:** Personal API Key auth (no Nexus SSO in v1), guided `nxm://` deep-link intake via opt-in `HKCU\Software\Classes\nxm` registration (snapshot & restore prior handler on toggle-off), plus drag-and-drop `.zip`/`.7z` archive fallback.
-- **Safe Staging & Deployment Ledger:** Extract archives to `%AppData%/RedRiverSync/staged/`, deploy tracked files to `Content/Paks/~mods/`, `Content/Paks/LogicMods/`, and `Binaries/Win64/ue4ss/`, manage `mods.txt` cleanly, and support one-click **Vanilla Mode**.
-- **Pre-existing mod quarantine:** Detect unmanaged files in `~mods` / `ue4ss` on first sync, prompt for confirmation, and back them up to `%AppData%/RedRiverSync/backups/pre-existing/`.
+- **Safe Staging & Deployment Ledger:** Extract archives to `%AppData%/RedRiverSync/staged/`, deploy tracked files flat to `Content/Paks/` (refusing to overwrite vanilla game paks or **IRR Mod Merger** output), `Content/Paks/LogicMods/`, and `Binaries/Win64/ue4ss/`, automatically migrate legacy ledger-tracked `Content/Paks/~mods/` files into `Content/Paks/`, manage `mods.txt` cleanly, and support one-click **Vanilla Mode**.
+- **Pre-existing mod quarantine:** Detect unmanaged files in legacy `~mods` / `LogicMods` / `ue4ss` (never top-level `Content/Paks/`) on first sync, prompt for confirmation, and back them up to `%AppData%/RedRiverSync/backups/pre-existing/`.
 - **Synced Configs:** Support `always_sync` (default, backs up local file before overwrite) and `seed_once` (writes only if target file does not yet exist).
 - **IRR Mod Merger integration:** Check for `.NET 8.0 Runtime`, track **Merge Fingerprint**, launch `irr-mod-merger.exe` in a visible Windows terminal, and verify `pakchunk999-irrmm_P` in `Content/Paks/` on exit.
 - **Steam Game Update Guard & Launcher:** Auto-detect Steam game directory and `Test_C` / `IncursionRedRiver` subfolder, read `appmanifest_*.acf` `buildid`, warn on mismatch, and launch via `steam://rungameid/...` with a soft pre-flight warning ("Launch Anyway" override).
@@ -62,7 +62,7 @@ Isolate OS-specific operations so macOS development exercises the full app again
   - `id`, `name`, `author`, `version`, `enabled`, `load_order`, `requires_merge`
   - `source`: `{ type: "nexus", game_domain, mod_id, file_id }` (or future `{ type: "direct", url }`)
   - `sha256`
-  - `install_rules[]`: `{ from, to: "paks_mods" | "logic_mods" | "ue4ss_mods", enable_in_mods_txt?: boolean }`
+  - `install_rules[]`: `{ from, to: "paks_mods" | "logic_mods" | "ue4ss_mods", enable_in_mods_txt?: boolean }` (`"paks_mods"` deploys `.pak`/`.ucas`/`.utoc` flat into `Content/Paks/` while keeping the v1 enum value unchanged)
   - `configs[]`: `{ repo_path, target_rel_path, policy: "always_sync" | "seed_once", sha256 }`
 
 ---

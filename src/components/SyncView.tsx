@@ -386,24 +386,17 @@ export function SyncView() {
 
             <button
               type="button"
-              disabled={
-                !(
-                  directoryStatus?.mods_dir_exists ||
-                  directoryStatus?.paks_dir_exists
-                )
-              }
+              disabled={!directoryStatus?.paks_dir_exists}
               onClick={() => void openDirectory("paks_mods")}
               title={
-                directoryStatus?.mods_dir_exists
-                  ? `Open ${directoryStatus.mods_dir}`
-                  : directoryStatus?.paks_dir_exists
-                    ? `Open ${directoryStatus.paks_dir}`
-                    : "Paks folder does not exist yet"
+                directoryStatus?.paks_dir_exists
+                  ? `Open ${directoryStatus.paks_dir}`
+                  : "Paks folder does not exist yet"
               }
               className="px-3 py-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.06] text-xs text-zinc-300 hover:text-white transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
             >
               <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
-              <span>Paks (~mods)</span>
+              <span>Paks</span>
             </button>
 
             <button

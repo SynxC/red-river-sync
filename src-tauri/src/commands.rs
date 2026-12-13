@@ -22,7 +22,9 @@ use crate::curator_apply::{
     ApplyModUpdateOutcome, ArchiveInspection, CuratorApplyError, RecentDownloadFile,
 };
 use crate::curator_draft::CuratorDraft;
-use crate::deploy::{deploy_synced_config, ConfigDeployOutcome};
+use crate::deploy::{
+    deploy_synced_config, migrate_legacy_paks_mods_to_paks_dir, ConfigDeployOutcome, DeployError,
+};
 use crate::diff::{diff_against_game_install, SyncReport};
 use crate::downloader::ReqwestDownloadTransport;
 use crate::downloads_watcher::{
@@ -38,7 +40,10 @@ use crate::launch::{
     LaunchPreflightReport,
 };
 use crate::layout::AppDataLayout;
-use crate::ledger::{normalize_rel_path, with_locked_ledger, DeployedMod, DeploymentLedger};
+use crate::ledger::{
+    normalize_rel_path, with_locked_ledger, with_locked_ledger_if_changed, DeployedMod,
+    DeploymentLedger, LedgerError,
+};
 use crate::manifest::{ModEntry, SquadPackManifest};
 use crate::merger::{
     compute_merge_fingerprint, default_dotnet_detector, default_merger_exe_fallback,
@@ -213,6 +218,47 @@ pub fn build_sync_snapshot(
     })
 }
 
+enum PrepareLedgerError {
+    Ledger(LedgerError),
+    Deploy(DeployError),
+}
+
+impl From<LedgerError> for PrepareLedgerError {
+    fn from(err: LedgerError) -> Self {
+        Self::Ledger(err)
+    }
+}
+
+impl From<DeployError> for PrepareLedgerError {
+    fn from(err: DeployError) -> Self {
+        Self::Deploy(err)
+    }
+}
+
+impl std::fmt::Display for PrepareLedgerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ledger(err) => write!(f, "{err}"),
+            Self::Deploy(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+/// Loads the **Deployment Ledger** under the process-wide ledger I/O lock, runs any
+/// automatic pre-diff maintenance (such as migrating legacy `Content/Paks/~mods/` PAK
+/// files to `Content/Paks/` when **Vanilla Mode** is off), and persists `ledger.json`
+/// only when state actually changed.
+pub fn load_and_prepare_ledger(
+    install: &GameInstall,
+    layout: &AppDataLayout,
+) -> Result<DeploymentLedger, String> {
+    with_locked_ledger_if_changed(&layout.ledger_path(), |ledger| {
+        let migration = migrate_legacy_paks_mods_to_paks_dir(install, ledger)?;
+        Ok::<_, PrepareLedgerError>((ledger.clone(), migration.changed()))
+    })
+    .map_err(|err| err.to_string())
+}
+
 pub fn validate_external_url(raw_url: &str) -> Result<Url, String> {
     let parsed = Url::parse(raw_url.trim()).map_err(|err| format!("invalid URL: {err}"))?;
     match parsed.scheme() {
@@ -286,8 +332,7 @@ pub async fn scan_existing_mods(
 ) -> Result<ExistingModsScanReport, String> {
     let ctx = load_command_context(&app)?;
     tokio::task::spawn_blocking(move || {
-        let ledger =
-            DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+        let ledger = load_and_prepare_ledger(&ctx.install, &ctx.layout)?;
         run_scan_existing_mods(&manifest, &ctx.install, &ledger).map_err(|err| err.to_string())
     })
     .await
@@ -404,6 +449,26 @@ pub fn get_directory_status(app: AppHandle) -> Result<DirectoryStatus, String> {
     }
 }
 
+pub fn resolve_known_directory_path(
+    target: KnownDirectoryTarget,
+    install: &GameInstall,
+    layout: &AppDataLayout,
+) -> Result<PathBuf, String> {
+    match target {
+        KnownDirectoryTarget::Quarantine => {
+            let dir = layout.pre_existing_backup_dir();
+            if !dir.is_dir() {
+                fs::create_dir_all(&dir)
+                    .map_err(|err| format!("failed to create quarantine directory: {err}"))?;
+            }
+            Ok(dir)
+        }
+        KnownDirectoryTarget::GameRoot => Ok(install.game_root.clone()),
+        KnownDirectoryTarget::Paks | KnownDirectoryTarget::PaksMods => Ok(install.paks_dir.clone()),
+        KnownDirectoryTarget::Ue4ssMods => Ok(install.ue4ss_dir.join("Mods")),
+    }
+}
+
 #[tauri::command]
 pub fn open_known_directory(app: AppHandle, target: KnownDirectoryTarget) -> Result<(), String> {
     let layout = app_data_layout(&app)?;
@@ -420,19 +485,7 @@ pub fn open_known_directory(app: AppHandle, target: KnownDirectoryTarget) -> Res
             let settings =
                 AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
             let install = resolve_install_for_settings(&settings)?;
-            match target {
-                KnownDirectoryTarget::GameRoot => install.game_root,
-                KnownDirectoryTarget::Paks => install.paks_dir,
-                KnownDirectoryTarget::PaksMods => {
-                    if install.mods_dir.is_dir() {
-                        install.mods_dir
-                    } else {
-                        install.paks_dir
-                    }
-                }
-                KnownDirectoryTarget::Ue4ssMods => install.ue4ss_dir.join("Mods"),
-                KnownDirectoryTarget::Quarantine => unreachable!(),
-            }
+            resolve_known_directory_path(target, &install, &layout)?
         }
     };
 
@@ -474,8 +527,7 @@ pub async fn fetch_squad_pack(app: AppHandle) -> Result<SquadPackSyncSnapshot, S
         fetcher.fetch_manifest().await.map_err(|err| err.to_string())?
     };
 
-    let ledger =
-        DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+    let ledger = load_and_prepare_ledger(&ctx.install, &ctx.layout)?;
     build_sync_snapshot(manifest, &ledger, &ctx.install)
 }
 
@@ -508,8 +560,7 @@ pub fn compute_sync_diff(
     manifest: SquadPackManifest,
 ) -> Result<SquadPackSyncSnapshot, String> {
     let ctx = load_command_context(&app)?;
-    let ledger =
-        DeploymentLedger::load(&ctx.layout.ledger_path()).map_err(|err| err.to_string())?;
+    let ledger = load_and_prepare_ledger(&ctx.install, &ctx.layout)?;
     build_sync_snapshot(manifest, &ledger, &ctx.install)
 }
 
@@ -1239,6 +1290,7 @@ pub fn check_launch_preflight(
 
     let settings = AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
     let install = resolve_install_for_settings(&settings)?;
+    let ledger = load_and_prepare_ledger(&install, &layout)?;
     let expected_fp = compute_merge_fingerprint(&manifest);
     let report =
         diff_against_game_install(&manifest, &ledger, &install, expected_fp.as_deref())

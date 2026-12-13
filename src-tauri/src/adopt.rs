@@ -6,7 +6,7 @@ use std::path::{Component, Path};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::deploy::{record_shared_file, DeployError};
+use crate::deploy::{is_vanilla_or_merged_pak_stem, record_shared_file, DeployError};
 use crate::layout::AppDataLayout;
 use crate::ledger::{normalize_rel_path, DeployedFile, DeploymentLedger};
 use crate::manifest::{InstallTarget, ManifestError, ModEntry, SquadPackManifest};
@@ -125,6 +125,8 @@ pub fn scan_existing_mods(
 
     let mut detected_by_id: BTreeMap<String, DetectedExistingMod> = BTreeMap::new();
     let mut claimed_lower: HashSet<String> = HashSet::new();
+    let paks_mods_prefix = rel_dir_prefix(&install.mods_dir, &install.project_dir);
+    let paks_dir_prefix = rel_dir_prefix(&install.paks_dir, &install.project_dir);
 
     // Tier 1: Exact SHA-256 verification via `expected_files`
     let mut heuristic_mods: Vec<&ModEntry> = Vec::new();
@@ -140,12 +142,17 @@ pub fn scan_existing_mods(
 
         for ef in &mod_entry.expected_files {
             let norm_rel = normalize_rel_path(&ef.rel_path);
-            let full_path = install.project_dir.join(&norm_rel);
-            if full_path.is_file() {
+            let resolved = resolve_expected_file_path(
+                install,
+                &norm_rel,
+                &paks_mods_prefix,
+                &paks_dir_prefix,
+            );
+            if let Some((actual_rel, full_path)) = resolved {
                 let actual_sha = sha256_file(&full_path)?;
-                present_files.push(norm_rel.clone());
+                present_files.push(actual_rel.clone());
                 if !actual_sha.eq_ignore_ascii_case(&ef.sha256) {
-                    mismatched_files.push(norm_rel);
+                    mismatched_files.push(actual_rel);
                 }
             } else {
                 missing_count += 1;
@@ -209,7 +216,6 @@ pub fn scan_existing_mods(
     // Tier 2: Heuristic detection for mods without `expected_files`
     let loose_paks = collect_loose_paks_dir_files(install, ledger)?;
     if !heuristic_mods.is_empty() && (!unmanaged.is_empty() || !loose_paks.is_empty()) {
-        let paks_mods_prefix = rel_dir_prefix(&install.mods_dir, &install.project_dir);
         let logic_mods_prefix = rel_dir_prefix(&install.logic_mods_dir, &install.project_dir);
         let ue4ss_mods_prefix = rel_dir_prefix(&install.ue4ss_dir.join("Mods"), &install.project_dir);
 
@@ -827,12 +833,36 @@ fn collect_loose_paks_dir_files(
     Ok(out)
 }
 
-fn is_vanilla_or_merged_pak_stem(stem_lower: &str) -> bool {
-    stem_lower == "global"
-        || stem_lower.starts_with("pakchunk0")
-        || stem_lower.starts_with("pakchunk999-irrmm")
-        || stem_lower.ends_with("-windows")
-        || stem_lower.ends_with("-windowsnoeditor")
+fn resolve_expected_file_path(
+    install: &GameInstall,
+    norm_rel: &str,
+    paks_mods_prefix: &str,
+    paks_dir_prefix: &str,
+) -> Option<(String, std::path::PathBuf)> {
+    let primary = install.project_dir.join(norm_rel);
+    if primary.is_file() {
+        return Some((norm_rel.to_string(), primary));
+    }
+
+    // Backwards-compatible fallback: older manifests may point to `Content/Paks/~mods/<file>`,
+    // while v0.4.0 deploys and migrates PAK mods flat into `Content/Paks/<file>`.
+    if strip_prefix_ignore_ascii_case(norm_rel, paks_mods_prefix).is_some()
+        && !paks_dir_prefix.is_empty()
+    {
+        let path = Path::new(norm_rel);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        if !is_vanilla_or_merged_pak_stem(stem) {
+            if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
+                let fallback_rel = format!("{paks_dir_prefix}{file_name}");
+                let fallback_path = install.project_dir.join(&fallback_rel);
+                if fallback_path.is_file() {
+                    return Some((fallback_rel, fallback_path));
+                }
+            }
+        }
+    }
+
+    None
 }
 
 fn score_name_match(candidate_name: &str, tokens: &ModTokens) -> u32 {

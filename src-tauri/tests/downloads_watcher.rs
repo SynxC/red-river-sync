@@ -232,9 +232,9 @@ fn watcher_ignores_temp_and_unmatched_files_and_ingests_three_mods_out_of_order(
     // Verify Deployment Ledger and SyncReport are completely clean.
     let ledger = DeploymentLedger::load(&layout.ledger_path()).unwrap();
     assert_eq!(ledger.mods.len(), 4);
-    assert!(install.mods_dir.join("ModA_P.pak").is_file());
-    assert!(install.mods_dir.join("ModB_P.pak").is_file());
-    assert!(install.mods_dir.join("ModC_P.pak").is_file());
+    assert!(install.paks_dir.join("ModA_P.pak").is_file());
+    assert!(install.paks_dir.join("ModB_P.pak").is_file());
+    assert!(install.paks_dir.join("ModC_P.pak").is_file());
 
     let report = diff_against_game_install(&manifest, &ledger, &install, None).unwrap();
     assert!(report.is_clean, "SyncReport should be clean after queue completes: {report:?}");
@@ -405,7 +405,7 @@ fn watcher_stops_cleanly_and_ignores_files_written_after_cancel() {
     std::thread::sleep(Duration::from_millis(120));
 
     assert!(events.lock().unwrap().is_empty());
-    assert!(!install.mods_dir.join("AfterStop_P.pak").exists());
+    assert!(!install.paks_dir.join("AfterStop_P.pak").exists());
 }
 
 #[test]
@@ -459,5 +459,5 @@ fn watcher_ignores_archive_after_mod_is_untracked_on_skip() {
 
     handle.stop();
     assert!(events.lock().unwrap().is_empty());
-    assert!(!install.mods_dir.join("Skipped_P.pak").exists());
+    assert!(!install.paks_dir.join("Skipped_P.pak").exists());
 }

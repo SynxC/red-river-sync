@@ -1,10 +1,17 @@
-use red_river_sync_lib::commands::{build_sync_snapshot, validate_external_url};
-use red_river_sync_lib::ledger::DeploymentLedger;
+use std::fs;
+
+use red_river_sync_lib::commands::{
+    build_sync_snapshot, load_and_prepare_ledger, resolve_known_directory_path,
+    validate_external_url, KnownDirectoryTarget,
+};
+use red_river_sync_lib::layout::AppDataLayout;
+use red_river_sync_lib::ledger::{DeployedFile, DeploymentLedger};
 use red_river_sync_lib::manifest::{
     InstallRule, InstallTarget, IrrModMergerSpec, ModEntry, ModSource, SquadPackManifest,
     Ue4ssSpec, MANIFEST_SCHEMA_VERSION,
 };
 use red_river_sync_lib::platform::macos::{create_mock_game_dir, DEFAULT_MOCK_BUILD_ID};
+use red_river_sync_lib::staging::sha256_file;
 use tempfile::TempDir;
 
 #[test]
@@ -72,4 +79,58 @@ fn build_sync_snapshot_computes_merge_fingerprint_and_diff_report() {
     assert!(snapshot.report.merge_required);
     assert!(snapshot.report.build_mismatch.is_none());
     assert!(!snapshot.report.is_clean);
+}
+
+#[test]
+fn resolve_known_directory_path_maps_paks_mods_directly_to_paks_dir() {
+    let tmp = TempDir::new().unwrap();
+    let install = create_mock_game_dir(tmp.path()).unwrap();
+    let layout = AppDataLayout::new(tmp.path().join("appdata"));
+
+    // Even when legacy ~mods/ exists on disk, KnownDirectoryTarget::PaksMods must open install.paks_dir
+    assert!(install.mods_dir.is_dir());
+    let resolved =
+        resolve_known_directory_path(KnownDirectoryTarget::PaksMods, &install, &layout).unwrap();
+    assert_eq!(resolved, install.paks_dir);
+
+    let paks_resolved =
+        resolve_known_directory_path(KnownDirectoryTarget::Paks, &install, &layout).unwrap();
+    assert_eq!(paks_resolved, install.paks_dir);
+}
+
+#[test]
+fn load_and_prepare_ledger_migrates_legacy_mods_and_persists_only_when_changed() {
+    let tmp = TempDir::new().unwrap();
+    let install = create_mock_game_dir(&tmp.path().join("game")).unwrap();
+    let layout = AppDataLayout::new(tmp.path().join("appdata"));
+
+    // Empty / clean install: load_and_prepare_ledger must NOT create ledger.json
+    let empty_ledger = load_and_prepare_ledger(&install, &layout).unwrap();
+    assert!(empty_ledger.files.is_empty());
+    assert!(!layout.ledger_path().exists());
+
+    // Legacy ledger with a tracked pak under ~mods/ and an existing merge_fingerprint
+    let legacy_pak = install.mods_dir.join("ArmorPlates_P.pak");
+    fs::write(&legacy_pak, b"armor-bytes").unwrap();
+    let mut legacy = DeploymentLedger {
+        merge_fingerprint: Some("old-fp".into()),
+        ..DeploymentLedger::default()
+    };
+    legacy.record_mod("armor-plates", "1.4.2", "b".repeat(64));
+    legacy.record_file(
+        "Content/Paks/~mods/ArmorPlates_P.pak",
+        DeployedFile::new("armor-plates", sha256_file(&legacy_pak).unwrap()),
+    );
+    legacy.save_atomic(&layout.ledger_path()).unwrap();
+
+    // Preparing the ledger migrates the file, clears merge_fingerprint, and persists ledger.json
+    let prepared = load_and_prepare_ledger(&install, &layout).unwrap();
+    assert!(prepared.contains_rel_path("Content/Paks/ArmorPlates_P.pak"));
+    assert!(!prepared.contains_rel_path("Content/Paks/~mods/ArmorPlates_P.pak"));
+    assert_eq!(prepared.merge_fingerprint, None);
+    assert!(install.paks_dir.join("ArmorPlates_P.pak").is_file());
+    assert!(!install.mods_dir.exists());
+
+    let persisted = DeploymentLedger::load(&layout.ledger_path()).unwrap();
+    assert_eq!(persisted, prepared);
 }
