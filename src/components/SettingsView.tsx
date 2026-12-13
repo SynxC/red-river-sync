@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -12,6 +13,7 @@ import {
   RotateCcw,
   Save,
   Terminal,
+  Trash2,
   Wrench,
   XCircle,
 } from "lucide-react";
@@ -37,10 +39,13 @@ export function SettingsView() {
   const nexusValidation = useAppStore((s) => s.nexusValidation);
   const verifyingNexusKey = useAppStore((s) => s.verifyingNexusKey);
   const busyAction = useAppStore((s) => s.busyAction);
+  const vanillaMode = useAppStore((s) => s.vanillaMode);
   const appVersion = useAppStore((s) => s.appVersion);
   const updateCheckResult = useAppStore((s) => s.updateCheckResult);
   const checkingAppUpdate = useAppStore((s) => s.checkingAppUpdate);
   const installingAppUpdate = useAppStore((s) => s.installingAppUpdate);
+  const clearingArchiveCache = useAppStore((s) => s.clearingArchiveCache);
+  const resettingModTracking = useAppStore((s) => s.resettingModTracking);
 
   const saveSettings = useAppStore((s) => s.saveSettings);
   const redetectGameInstall = useAppStore((s) => s.redetectGameInstall);
@@ -57,6 +62,8 @@ export function SettingsView() {
   const downloadAndInstallUpdate = useAppStore(
     (s) => s.downloadAndInstallUpdate,
   );
+  const clearArchiveCache = useAppStore((s) => s.clearArchiveCache);
+  const resetModTracking = useAppStore((s) => s.resetModTracking);
 
   const [gamePath, setGamePath] = useState(settings.game_path_override ?? "");
   const [nexusKey, setNexusKey] = useState(settings.nexus_api_key ?? "");
@@ -72,6 +79,8 @@ export function SettingsView() {
   );
   const [curatorMode, setCuratorMode] = useState(settings.curator_mode);
   const [simNxmInput, setSimNxmInput] = useState(SAMPLE_NXM_URL);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const [confirmResetTracking, setConfirmResetTracking] = useState(false);
 
   useEffect(() => {
     setGamePath(settings.game_path_override ?? "");
@@ -735,6 +744,168 @@ export function SettingsView() {
             <span>{updateCheckResult.reason}</span>
           </div>
         )}
+      </section>
+
+      {/* 8. Maintenance */}
+      <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-6 space-y-5">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2.5">
+            <Trash2 className="w-4 h-4 text-amber-400" />
+            <h2 className="text-sm font-semibold text-white">Maintenance</h2>
+          </div>
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Clean up cached mod archives or reset local tracking data without
+            touching{" "}
+            <span className="font-mono-tech text-zinc-300">settings.json</span>{" "}
+            or{" "}
+            <span className="font-mono-tech text-zinc-300">backups/</span>.
+          </p>
+        </div>
+
+        {vanillaMode && (
+          <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.07] px-4 py-3 text-xs text-amber-200 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              Maintenance actions are disabled while Vanilla Mode is active so
+              your restored mod snapshot stays protected.
+            </span>
+          </div>
+        )}
+
+        <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.07] bg-white/[0.01]">
+          {/* Clear Download Cache */}
+          <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="text-xs font-semibold text-white">
+                Clear Download Cache
+              </div>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Deletes cached archives under{" "}
+                <span className="font-mono-tech text-zinc-300">archives/</span>{" "}
+                to free disk space. Installed mods, the Deployment Ledger, and
+                your Staging Area stay intact.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {confirmClearCache && !vanillaMode ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={
+                      vanillaMode || clearingArchiveCache || Boolean(busyAction)
+                    }
+                    onClick={() => {
+                      setConfirmClearCache(false);
+                      void clearArchiveCache();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-semibold transition cursor-pointer disabled:opacity-40"
+                  >
+                    Confirm Clear Cache
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearingArchiveCache}
+                    onClick={() => setConfirmClearCache(false)}
+                    className="px-3 py-1.5 rounded-lg border border-white/15 text-zinc-300 hover:bg-white/[0.06] text-xs font-medium transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    vanillaMode || clearingArchiveCache || Boolean(busyAction)
+                  }
+                  onClick={() => {
+                    setConfirmResetTracking(false);
+                    setConfirmClearCache(true);
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-white/10 text-xs text-zinc-200 hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-40 inline-flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-amber-400" />
+                  <span>
+                    {clearingArchiveCache
+                      ? "Clearing..."
+                      : "Clear Download Cache"}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Reset Mod Tracking */}
+          <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="text-xs font-semibold text-white">
+                Reset Mod Tracking
+              </div>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Deletes{" "}
+                <span className="font-mono-tech text-zinc-300">
+                  ledger.json
+                </span>{" "}
+                and the Staging Area (
+                <span className="font-mono-tech text-zinc-300">staged/</span>).
+                Files already in your game folder,{" "}
+                <span className="font-mono-tech text-zinc-300">
+                  settings.json
+                </span>
+                , and{" "}
+                <span className="font-mono-tech text-zinc-300">backups/</span>{" "}
+                are preserved.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {confirmResetTracking && !vanillaMode ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={
+                      vanillaMode || resettingModTracking || Boolean(busyAction)
+                    }
+                    onClick={() => {
+                      setConfirmResetTracking(false);
+                      void resetModTracking();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-40"
+                  >
+                    Confirm Reset Tracking
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resettingModTracking}
+                    onClick={() => setConfirmResetTracking(false)}
+                    className="px-3 py-1.5 rounded-lg border border-white/15 text-zinc-300 hover:bg-white/[0.06] text-xs font-medium transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    vanillaMode || resettingModTracking || Boolean(busyAction)
+                  }
+                  onClick={() => {
+                    setConfirmClearCache(false);
+                    setConfirmResetTracking(true);
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-xs text-rose-200 font-medium transition cursor-pointer disabled:opacity-40 inline-flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>
+                    {resettingModTracking
+                      ? "Resetting..."
+                      : "Reset Mod Tracking"}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       </section>
     </form>
   );

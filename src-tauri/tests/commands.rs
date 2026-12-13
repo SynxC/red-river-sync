@@ -105,7 +105,7 @@ fn load_and_prepare_ledger_migrates_legacy_mods_and_persists_only_when_changed()
     let layout = AppDataLayout::new(tmp.path().join("appdata"));
 
     // Empty / clean install: load_and_prepare_ledger must NOT create ledger.json
-    let empty_ledger = load_and_prepare_ledger(&install, &layout).unwrap();
+    let empty_ledger = load_and_prepare_ledger(&install, &layout, None).unwrap();
     assert!(empty_ledger.files.is_empty());
     assert!(!layout.ledger_path().exists());
 
@@ -124,7 +124,7 @@ fn load_and_prepare_ledger_migrates_legacy_mods_and_persists_only_when_changed()
     legacy.save_atomic(&layout.ledger_path()).unwrap();
 
     // Preparing the ledger migrates the file, clears merge_fingerprint, and persists ledger.json
-    let prepared = load_and_prepare_ledger(&install, &layout).unwrap();
+    let prepared = load_and_prepare_ledger(&install, &layout, None).unwrap();
     assert!(prepared.contains_rel_path("Content/Paks/ArmorPlates_P.pak"));
     assert!(!prepared.contains_rel_path("Content/Paks/~mods/ArmorPlates_P.pak"));
     assert_eq!(prepared.merge_fingerprint, None);
@@ -133,4 +133,116 @@ fn load_and_prepare_ledger_migrates_legacy_mods_and_persists_only_when_changed()
 
     let persisted = DeploymentLedger::load(&layout.ledger_path()).unwrap();
     assert_eq!(persisted, prepared);
+}
+
+#[test]
+fn load_and_prepare_ledger_reconciles_deleted_files_and_skips_write_when_clean() {
+    let tmp = TempDir::new().unwrap();
+    let install = create_mock_game_dir(&tmp.path().join("game")).unwrap();
+    let layout = AppDataLayout::new(tmp.path().join("appdata"));
+
+    let manifest = SquadPackManifest {
+        schema_version: MANIFEST_SCHEMA_VERSION,
+        pack_name: "Reconcile Cmd Pack".to_string(),
+        pack_version: "1.0.0".to_string(),
+        tested_steam_build_id: DEFAULT_MOCK_BUILD_ID.to_string(),
+        ue4ss: Ue4ssSpec {
+            version: "3.0.1".to_string(),
+            source: ModSource::Direct {
+                url: "https://example.com/ue4ss.zip".to_string(),
+            },
+            sha256: "a".repeat(64),
+            settings_override: None,
+        },
+        irr_mod_merger: IrrModMergerSpec {
+            required: true,
+            nexus_mod_id: 160,
+            nexus_file_id: 900,
+            version: "1.2.0".to_string(),
+        },
+        mods: vec![ModEntry {
+            id: "armor-plates".to_string(),
+            name: "Armor Plates".to_string(),
+            author: "tester".to_string(),
+            version: "1.4.2".to_string(),
+            enabled: true,
+            load_order: 10,
+            requires_merge: true,
+            source: ModSource::Nexus {
+                game_domain: "incursionredriver".to_string(),
+                mod_id: 142,
+                file_id: 500,
+            },
+            sha256: "b".repeat(64),
+            install_rules: vec![InstallRule {
+                from: "ArmorPlates_P.pak".to_string(),
+                to: InstallTarget::PaksMods,
+                enable_in_mods_txt: None,
+            }],
+            configs: vec![],
+            expected_files: vec![],
+            ue4ss_requirement: None,
+        }],
+    };
+
+    let pak_path = install.paks_dir.join("ArmorPlates_P.pak");
+    let merged_path = install.paks_dir.join("pakchunk999-irrmm_P.pak");
+    fs::write(&pak_path, b"armor").unwrap();
+    fs::write(&merged_path, b"merged").unwrap();
+
+    let mut ledger = DeploymentLedger {
+        merge_fingerprint: Some("fp-123".to_string()),
+        ..DeploymentLedger::default()
+    };
+    ledger.record_mod("armor-plates", "1.4.2", "b".repeat(64));
+    ledger.record_file(
+        "Content/Paks/ArmorPlates_P.pak",
+        DeployedFile::new("armor-plates", "hash-armor"),
+    );
+
+    // Write compact (non-pretty) JSON so we can detect whether save_atomic rewrote the file.
+    fs::create_dir_all(layout.root()).unwrap();
+    let compact_json = serde_json::to_string(&ledger).unwrap();
+    fs::write(layout.ledger_path(), &compact_json).unwrap();
+
+    // Clean disk state: ledger.json must NOT be rewritten
+    let loaded_clean = load_and_prepare_ledger(&install, &layout, Some(&manifest)).unwrap();
+    assert_eq!(loaded_clean, ledger);
+    assert_eq!(
+        fs::read_to_string(layout.ledger_path()).unwrap(),
+        compact_json,
+        "clean disk state must not rewrite ledger.json"
+    );
+
+    // Delete the merge-input mod file on disk: must reconcile and persist updated ledger.json
+    fs::remove_file(&pak_path).unwrap();
+    let reconciled = load_and_prepare_ledger(&install, &layout, Some(&manifest)).unwrap();
+    assert!(!reconciled.mods.contains_key("armor-plates"));
+    assert!(!reconciled.contains_rel_path("Content/Paks/ArmorPlates_P.pak"));
+    assert_eq!(reconciled.merge_fingerprint, None);
+
+    let persisted = DeploymentLedger::load(&layout.ledger_path()).unwrap();
+    assert_eq!(persisted, reconciled);
+
+    // Vanilla Mode active: load_and_prepare_ledger must NOT reconcile missing files or rewrite ledger.json
+    let mut vanilla_ledger = DeploymentLedger {
+        vanilla_mode: true,
+        merge_fingerprint: Some("fp-vanilla".to_string()),
+        ..DeploymentLedger::default()
+    };
+    vanilla_ledger.record_mod("armor-plates", "1.4.2", "b".repeat(64));
+    vanilla_ledger.record_file(
+        "Content/Paks/ArmorPlates_P.pak",
+        DeployedFile::new("armor-plates", "hash-armor"),
+    );
+    let compact_vanilla = serde_json::to_string(&vanilla_ledger).unwrap();
+    fs::write(layout.ledger_path(), &compact_vanilla).unwrap();
+
+    let prepared_vanilla = load_and_prepare_ledger(&install, &layout, Some(&manifest)).unwrap();
+    assert_eq!(prepared_vanilla, vanilla_ledger);
+    assert_eq!(
+        fs::read_to_string(layout.ledger_path()).unwrap(),
+        compact_vanilla,
+        "Vanilla Mode must not reconcile or rewrite ledger.json"
+    );
 }

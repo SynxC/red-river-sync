@@ -41,8 +41,9 @@ use crate::launch::{
 };
 use crate::layout::AppDataLayout;
 use crate::ledger::{
-    normalize_rel_path, with_locked_ledger, with_locked_ledger_if_changed, DeployedMod,
-    DeploymentLedger, LedgerError,
+    clear_archive_cache_in_layout, normalize_rel_path, reconcile_ledger_with_disk,
+    reset_mod_tracking_in_layout, with_locked_ledger, with_locked_ledger_if_changed,
+    ClearArchiveCacheReport, DeployedMod, DeploymentLedger, LedgerError, ResetModTrackingReport,
 };
 use crate::manifest::{ModEntry, SquadPackManifest};
 use crate::merger::{
@@ -245,16 +246,19 @@ impl std::fmt::Display for PrepareLedgerError {
 }
 
 /// Loads the **Deployment Ledger** under the process-wide ledger I/O lock, runs any
-/// automatic pre-diff maintenance (such as migrating legacy `Content/Paks/~mods/` PAK
-/// files to `Content/Paks/` when **Vanilla Mode** is off), and persists `ledger.json`
-/// only when state actually changed.
+/// automatic pre-diff maintenance (legacy `Content/Paks/~mods/` → `Content/Paks/`
+/// migration and disk reconciliation when **Vanilla Mode** is off), and persists
+/// `ledger.json` only when state actually changed.
 pub fn load_and_prepare_ledger(
     install: &GameInstall,
     layout: &AppDataLayout,
+    manifest: Option<&SquadPackManifest>,
 ) -> Result<DeploymentLedger, String> {
     with_locked_ledger_if_changed(&layout.ledger_path(), |ledger| {
         let migration = migrate_legacy_paks_mods_to_paks_dir(install, ledger)?;
-        Ok::<_, PrepareLedgerError>((ledger.clone(), migration.changed()))
+        let reconcile = reconcile_ledger_with_disk(install, manifest, ledger);
+        let changed = migration.changed() || reconcile.changed();
+        Ok::<_, PrepareLedgerError>((ledger.clone(), changed))
     })
     .map_err(|err| err.to_string())
 }
@@ -332,7 +336,7 @@ pub async fn scan_existing_mods(
 ) -> Result<ExistingModsScanReport, String> {
     let ctx = load_command_context(&app)?;
     tokio::task::spawn_blocking(move || {
-        let ledger = load_and_prepare_ledger(&ctx.install, &ctx.layout)?;
+        let ledger = load_and_prepare_ledger(&ctx.install, &ctx.layout, Some(&manifest))?;
         run_scan_existing_mods(&manifest, &ctx.install, &ledger).map_err(|err| err.to_string())
     })
     .await
@@ -527,7 +531,7 @@ pub async fn fetch_squad_pack(app: AppHandle) -> Result<SquadPackSyncSnapshot, S
         fetcher.fetch_manifest().await.map_err(|err| err.to_string())?
     };
 
-    let ledger = load_and_prepare_ledger(&ctx.install, &ctx.layout)?;
+    let ledger = load_and_prepare_ledger(&ctx.install, &ctx.layout, Some(&manifest))?;
     build_sync_snapshot(manifest, &ledger, &ctx.install)
 }
 
@@ -560,7 +564,7 @@ pub fn compute_sync_diff(
     manifest: SquadPackManifest,
 ) -> Result<SquadPackSyncSnapshot, String> {
     let ctx = load_command_context(&app)?;
-    let ledger = load_and_prepare_ledger(&ctx.install, &ctx.layout)?;
+    let ledger = load_and_prepare_ledger(&ctx.install, &ctx.layout, Some(&manifest))?;
     build_sync_snapshot(manifest, &ledger, &ctx.install)
 }
 
@@ -1030,6 +1034,18 @@ pub fn set_vanilla_mode(app: AppHandle, enabled: bool) -> Result<VanillaReport, 
 }
 
 #[tauri::command]
+pub fn clear_archive_cache(app: AppHandle) -> Result<ClearArchiveCacheReport, String> {
+    let layout = app_data_layout(&app)?;
+    clear_archive_cache_in_layout(&layout).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn reset_mod_tracking(app: AppHandle) -> Result<ResetModTrackingReport, String> {
+    let layout = app_data_layout(&app)?;
+    reset_mod_tracking_in_layout(&layout).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
     let parsed = validate_external_url(&url)?;
     platform_open_url(parsed.as_str()).map_err(|err| format!("failed to open URL: {err}"))
@@ -1290,7 +1306,7 @@ pub fn check_launch_preflight(
 
     let settings = AppSettings::load(&layout.settings_path()).map_err(|err| err.to_string())?;
     let install = resolve_install_for_settings(&settings)?;
-    let ledger = load_and_prepare_ledger(&install, &layout)?;
+    let ledger = load_and_prepare_ledger(&install, &layout, Some(&manifest))?;
     let expected_fp = compute_merge_fingerprint(&manifest);
     let report =
         diff_against_game_install(&manifest, &ledger, &install, expected_fp.as_deref())

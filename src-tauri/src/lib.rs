@@ -174,6 +174,8 @@ pub fn run() {
             commands::read_mods_txt,
             commands::get_vanilla_mode,
             commands::set_vanilla_mode,
+            commands::clear_archive_cache,
+            commands::reset_mod_tracking,
             commands::open_external_url,
             commands::check_curator_updates,
             commands::load_curator_draft,

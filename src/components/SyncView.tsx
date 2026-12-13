@@ -438,14 +438,16 @@ export function SyncView() {
                 type="button"
                 disabled={scanningExistingMods || Boolean(busyAction)}
                 onClick={() => void scanExistingMods()}
-                title="Scan your game folder for already-installed Squad Pack mods"
+                title="Rescan your game folder to detect manually deleted files, adoptable Squad Pack mods, and unmanaged files"
                 className="px-3 py-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.06] text-xs text-zinc-300 hover:text-white transition cursor-pointer disabled:opacity-40 inline-flex items-center gap-1.5"
               >
                 <FolderSearch
                   className={`w-3.5 h-3.5 text-sky-400/80 ${scanningExistingMods ? "animate-pulse" : ""}`}
                 />
                 <span>
-                  {scanningExistingMods ? "Scanning..." : "Scan Existing Mods"}
+                  {scanningExistingMods
+                    ? "Rescanning..."
+                    : "Rescan Game Folder"}
                 </span>
               </button>
             )}

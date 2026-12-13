@@ -86,6 +86,15 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
 function hasNewUnmanagedFiles(prev: string[], next: string[]): boolean {
   if (next.length === 0) return false;
   const prevSet = new Set(prev.map((p) => p.toLowerCase()));
@@ -177,6 +186,8 @@ interface AppState {
   updateCheckResult: AppUpdateCheckResult | null;
   checkingAppUpdate: boolean;
   installingAppUpdate: boolean;
+  clearingArchiveCache: boolean;
+  resettingModTracking: boolean;
 
   toasts: ToastMessage[];
 
@@ -251,6 +262,8 @@ interface AppState {
 
   checkAppUpdate: () => Promise<void>;
   downloadAndInstallUpdate: () => Promise<void>;
+  clearArchiveCache: () => Promise<void>;
+  resetModTracking: () => Promise<void>;
 }
 
 export const useAppStore = create<AppState>((set, get) => {
@@ -361,6 +374,8 @@ export const useAppStore = create<AppState>((set, get) => {
   updateCheckResult: null,
   checkingAppUpdate: false,
   installingAppUpdate: false,
+  clearingArchiveCache: false,
+  resettingModTracking: false,
 
   toasts: [],
 
@@ -800,13 +815,22 @@ export const useAppStore = create<AppState>((set, get) => {
     const startedAt = Date.now();
     set({ scanningExistingMods: true });
     try {
-      const [report, modsTxt, directoryStatus] = await Promise.all([
-        tauriApi.scanExistingMods(manifest),
+      const report = await tauriApi.scanExistingMods(manifest);
+      const [snapshot, modsTxt, directoryStatus] = await Promise.all([
+        tauriApi.computeSyncDiff(manifest).catch(() => null),
         tauriApi.readModsTxt().catch(() => get().modsTxt),
         tauriApi.getDirectoryStatus().catch(() => get().directoryStatus),
       ]);
       await ensureMinDuration(startedAt);
       set({
+        ...(snapshot
+          ? {
+              syncReport: snapshot.report,
+              installedMods: snapshot.installed_mods,
+              expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
+              vanillaMode: snapshot.report.vanilla_mode,
+            }
+          : {}),
         detectedExistingMods: report.detected_mods,
         unmanagedFiles: report.remaining_unmanaged_files,
         quarantineDismissed: false,
@@ -831,10 +855,15 @@ export const useAppStore = create<AppState>((set, get) => {
           "info",
           `No Squad Pack mods matched, but ${unmanagedCount} unmanaged file${unmanagedCount === 1 ? "" : "s"} found in your game folder.`,
         );
+      } else if (snapshot && !snapshot.report.is_clean) {
+        get().pushToast(
+          "info",
+          "Rescan complete — sync status updated.",
+        );
       } else {
         get().pushToast(
           "info",
-          "Scan complete — no unmanaged files or adoptable Squad Pack mods found.",
+          "Rescan complete — game folder is in sync.",
         );
       }
     } catch (err) {
@@ -1875,6 +1904,67 @@ export const useAppStore = create<AppState>((set, get) => {
       get().pushToast("error", msg);
     } finally {
       set({ installingAppUpdate: false });
+    }
+  },
+
+  clearArchiveCache: async () => {
+    if (!isTauriRuntime() || get().vanillaMode) return;
+    set({
+      clearingArchiveCache: true,
+      busyAction: "Clearing download cache...",
+      lastError: null,
+    });
+    try {
+      const report = await tauriApi.clearArchiveCache();
+      if (report.removed_files > 0) {
+        get().pushToast(
+          "success",
+          `Cleared ${report.removed_files} cached archive${report.removed_files === 1 ? "" : "s"} (${formatBytes(report.freed_bytes)} freed).`,
+        );
+      } else {
+        get().pushToast("info", "Download cache is already empty.");
+      }
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ clearingArchiveCache: false, busyAction: null });
+    }
+  },
+
+  resetModTracking: async () => {
+    if (!isTauriRuntime() || get().vanillaMode) return;
+    set({
+      resettingModTracking: true,
+      busyAction: "Resetting mod tracking...",
+      lastError: null,
+    });
+    try {
+      const report = await tauriApi.resetModTracking();
+      if (get().manifest) {
+        await get().recomputeDiff();
+      } else {
+        set({ installedMods: {}, syncReport: null });
+      }
+      await Promise.all([
+        get().refreshDirectoryStatus(),
+        get().refreshModsTxt(false),
+      ]);
+      if (report.removed_ledger || report.removed_staged_files > 0) {
+        get().pushToast(
+          "success",
+          `Reset mod tracking (${report.removed_staged_files} staged file${report.removed_staged_files === 1 ? "" : "s"} removed). Settings and backups were preserved.`,
+        );
+      } else {
+        get().pushToast("info", "Mod tracking is already clear.");
+      }
+    } catch (err) {
+      const msg = errorMessage(err);
+      set({ lastError: msg });
+      get().pushToast("error", msg);
+    } finally {
+      set({ resettingModTracking: false, busyAction: null });
     }
   },
   };

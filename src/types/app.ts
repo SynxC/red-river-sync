@@ -80,6 +80,17 @@ export interface VanillaReport {
   files_affected: string[];
 }
 
+export interface ClearArchiveCacheReport {
+  removed_files: number;
+  freed_bytes: number;
+}
+
+export interface ResetModTrackingReport {
+  removed_ledger: boolean;
+  removed_staged_files: number;
+  freed_bytes: number;
+}
+
 export interface NxmRegistrationResult {
   registration: NxmRegistrationState;
   status: NxmProtocolStatus;

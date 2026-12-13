@@ -11,6 +11,7 @@ import {
   type AppUpdateCheckResult,
   type ApplyModUpdateOutcome,
   type ArchiveInspection,
+  type ClearArchiveCacheReport,
   type ConfigSyncReport,
   type CuratorDraft,
   type CuratorUpdateReport,
@@ -38,6 +39,7 @@ import {
   type PlatformInfo,
   type QuarantineReport,
   type RecentDownloadFile,
+  type ResetModTrackingReport,
   type SquadPackManifest,
   type SquadPackSyncSnapshot,
   type Ue4ssSyncResult,
@@ -224,6 +226,14 @@ export const tauriApi = {
 
   setVanillaMode(enabled: boolean): Promise<VanillaReport> {
     return invoke<VanillaReport>("set_vanilla_mode", { enabled });
+  },
+
+  clearArchiveCache(): Promise<ClearArchiveCacheReport> {
+    return invoke<ClearArchiveCacheReport>("clear_archive_cache");
+  },
+
+  resetModTracking(): Promise<ResetModTrackingReport> {
+    return invoke<ResetModTrackingReport>("reset_mod_tracking");
   },
 
   openExternalUrl(url: string): Promise<void> {
