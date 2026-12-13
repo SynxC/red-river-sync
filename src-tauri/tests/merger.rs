@@ -42,6 +42,7 @@ fn sample_mod(id: &str, version: &str, hash_char: char, enabled: bool, requires_
         author: "Squad".into(),
         version: version.into(),
         enabled,
+        optional: false,
         load_order: 10,
         requires_merge,
         source: ModSource::Nexus {

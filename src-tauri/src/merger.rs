@@ -232,10 +232,19 @@ fn is_dotnet_8_version(version: &str) -> bool {
 /// Returns `None` when there are no active Merge Inputs and `manifest.irr_mod_merger.required` is
 /// `false`.
 pub fn compute_merge_fingerprint(manifest: &SquadPackManifest) -> Option<String> {
+    compute_merge_fingerprint_excluding(manifest, &BTreeSet::new())
+}
+
+/// Computes the deterministic SHA-256 **Merge Fingerprint** for a **Squad Pack**,
+/// excluding any **Mod Entries** present in `locally_disabled_mods`.
+pub fn compute_merge_fingerprint_excluding(
+    manifest: &SquadPackManifest,
+    locally_disabled_mods: &BTreeSet<String>,
+) -> Option<String> {
     let mut active_merge_inputs: Vec<&ModEntry> = manifest
         .mods
         .iter()
-        .filter(|m| m.enabled && m.requires_merge)
+        .filter(|m| m.enabled && m.requires_merge && !locally_disabled_mods.contains(&m.id))
         .collect();
 
     if active_merge_inputs.is_empty() && !manifest.irr_mod_merger.required {
@@ -476,7 +485,8 @@ pub fn run_irr_mod_merger(
         output_files.push(rel_str);
     }
 
-    let merge_fingerprint = compute_merge_fingerprint(manifest);
+    let merge_fingerprint =
+        compute_merge_fingerprint_excluding(manifest, &ledger.locally_disabled_mods);
     ledger.merge_fingerprint = merge_fingerprint.clone();
 
     Ok(MergeRunReport {

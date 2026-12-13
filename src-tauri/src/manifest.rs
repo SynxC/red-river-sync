@@ -8,6 +8,10 @@ use crate::deploy::{ConfigPolicy, PakTarget};
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SquadPackManifest {
     pub schema_version: u32,
@@ -106,6 +110,8 @@ pub struct ModEntry {
     pub author: String,
     pub version: String,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
     pub load_order: u32,
     pub requires_merge: bool,
     pub source: ModSource,

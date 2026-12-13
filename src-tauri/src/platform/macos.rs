@@ -236,6 +236,7 @@ pub fn seed_dev_sandbox(
                 author: "s10th24b".into(),
                 version: "1.1.10".into(),
                 enabled: true,
+                optional: false,
                 load_order: 10,
                 requires_merge: true,
                 source: ModSource::Nexus {
@@ -259,6 +260,7 @@ pub fn seed_dev_sandbox(
                 author: "s10th24b".into(),
                 version: "1.3.5".into(),
                 enabled: true,
+                optional: false,
                 load_order: 20,
                 requires_merge: true,
                 source: ModSource::Nexus {
@@ -289,6 +291,7 @@ pub fn seed_dev_sandbox(
                 author: "s10th24b".into(),
                 version: "1.0.1".into(),
                 enabled: true,
+                optional: false,
                 load_order: 30,
                 requires_merge: false,
                 source: ModSource::Nexus {
@@ -312,6 +315,7 @@ pub fn seed_dev_sandbox(
                 author: "s10th24b".into(),
                 version: "1.1.5".into(),
                 enabled: true,
+                optional: false,
                 load_order: 40,
                 requires_merge: true,
                 source: ModSource::Nexus {
@@ -339,6 +343,7 @@ pub fn seed_dev_sandbox(
                 author: "TnTfourU".into(),
                 version: "3".into(),
                 enabled: true,
+                optional: false,
                 load_order: 50,
                 requires_merge: true,
                 source: ModSource::Nexus {
@@ -362,6 +367,7 @@ pub fn seed_dev_sandbox(
                 author: "s10th24b".into(),
                 version: "1.3.1".into(),
                 enabled: true,
+                optional: false,
                 load_order: 60,
                 requires_merge: true,
                 source: ModSource::Nexus {

@@ -1,6 +1,7 @@
 export type LaunchWarningKind =
   | "missing_mods"
   | "outdated_mods"
+  | "required_mods_disabled"
   | "config_drift"
   | "merge_required"
   | "build_mismatch"

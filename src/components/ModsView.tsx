@@ -56,6 +56,10 @@ export function ModsView() {
   const manifest = useAppStore((s) => s.manifest);
   const syncReport = useAppStore((s) => s.syncReport);
   const installedMods = useAppStore((s) => s.installedMods);
+  const locallyDisabledMods = useAppStore((s) => s.locallyDisabledMods);
+  const vanillaMode = useAppStore((s) => s.vanillaMode);
+  const togglingModId = useAppStore((s) => s.togglingModId);
+  const setLocalModEnabled = useAppStore((s) => s.setLocalModEnabled);
   const modsTxt = useAppStore((s) => s.modsTxt);
   const refreshingModsTxt = useAppStore((s) => s.refreshingModsTxt);
   const refreshModsTxt = useAppStore((s) => s.refreshModsTxt);
@@ -77,6 +81,20 @@ export function ModsView() {
   );
   const syncedIds = useMemo(
     () => new Set(syncReport?.synced_mod_ids ?? []),
+    [syncReport],
+  );
+  const locallyDisabledIds = useMemo(() => {
+    const ids = new Set(locallyDisabledMods);
+    for (const id of syncReport?.locally_disabled_required_mods ?? []) {
+      ids.add(id);
+    }
+    for (const id of syncReport?.locally_disabled_optional_mods ?? []) {
+      ids.add(id);
+    }
+    return ids;
+  }, [locallyDisabledMods, syncReport]);
+  const locallyDisabledRequiredIds = useMemo(
+    () => new Set(syncReport?.locally_disabled_required_mods ?? []),
     [syncReport],
   );
   const ue4ssCompatByModId = useMemo(
@@ -103,11 +121,15 @@ export function ModsView() {
       }
       if (filter === "ALL") return true;
       if (filter === "ATTENTION") {
-        return missingIds.has(mod.id) || outdatedIds.has(mod.id);
+        return (
+          missingIds.has(mod.id) ||
+          outdatedIds.has(mod.id) ||
+          locallyDisabledRequiredIds.has(mod.id)
+        );
       }
       return getModTypeTags(mod).includes(filter);
     });
-  }, [manifest, query, filter, missingIds, outdatedIds]);
+  }, [manifest, query, filter, missingIds, outdatedIds, locallyDisabledRequiredIds]);
 
   const filterPills: { id: ModFilter; label: string }[] = [
     { id: "ALL", label: "All" },
@@ -203,16 +225,28 @@ export function ModsView() {
               const isSynced = syncedIds.has(mod.id);
               const isOutdated = outdatedIds.has(mod.id);
               const isMissing = missingIds.has(mod.id);
+              const isLocallyDisabled = locallyDisabledIds.has(mod.id);
+              const isRequiredDisabledLocally =
+                mod.enabled && !mod.optional && isLocallyDisabled;
+              const isOptionalDisabledLocally =
+                mod.enabled && Boolean(mod.optional) && isLocallyDisabled;
+              const isTogglingThis = togglingModId === mod.id;
+              const toggleDisabled =
+                !mod.enabled || vanillaMode || togglingModId !== null;
               const installed = installedMods[mod.id];
               const progress = modUpdateProgress[mod.id];
 
               const dotClass = !mod.enabled
                 ? "bg-zinc-600"
-                : isSynced
-                  ? "bg-emerald-400"
-                  : isOutdated || isMissing
-                    ? "bg-amber-400"
-                    : "bg-zinc-500";
+                : isRequiredDisabledLocally
+                  ? "bg-amber-400"
+                  : isOptionalDisabledLocally
+                    ? "bg-zinc-500"
+                    : isSynced
+                      ? "bg-emerald-400"
+                      : isOutdated || isMissing
+                        ? "bg-amber-400"
+                        : "bg-zinc-500";
 
               return (
                 <div
@@ -234,9 +268,24 @@ export function ModsView() {
                         <span className="font-mono-tech text-[10px] text-zinc-500">
                           #{mod.load_order}
                         </span>
+                        {mod.optional && (
+                          <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/25 text-sky-300 text-[10px] font-medium">
+                            Optional
+                          </span>
+                        )}
                         {!mod.enabled && (
                           <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400 text-[10px]">
-                            Disabled
+                            Disabled in Pack
+                          </span>
+                        )}
+                        {isRequiredDisabledLocally && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-medium">
+                            Required · Disabled locally
+                          </span>
+                        )}
+                        {isOptionalDisabledLocally && (
+                          <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400 text-[10px]">
+                            Disabled locally
                           </span>
                         )}
                       </div>
@@ -277,7 +326,9 @@ export function ModsView() {
                           ? `v${installed.version} → v${mod.version}`
                           : `v${mod.version}`}
                       </span>
-                      {(isMissing || isOutdated) && mod.enabled ? (
+                      {(isMissing || isOutdated) &&
+                      mod.enabled &&
+                      !isLocallyDisabled ? (
                         <button
                           type="button"
                           onClick={() => void openExternal(getModDownloadUrl(mod))}
@@ -289,14 +340,57 @@ export function ModsView() {
                       ) : (
                         <span
                           className={`px-2.5 py-1 rounded-full text-[11px] font-medium ${
-                            isSynced
-                              ? "bg-emerald-500/10 text-emerald-300"
-                              : "bg-white/[0.05] text-zinc-400"
+                            isRequiredDisabledLocally
+                              ? "bg-amber-500/10 text-amber-300"
+                              : isLocallyDisabled
+                                ? "bg-zinc-800 text-zinc-400"
+                                : isSynced
+                                  ? "bg-emerald-500/10 text-emerald-300"
+                                  : "bg-white/[0.05] text-zinc-400"
                           }`}
                         >
-                          {isSynced ? "Synced" : mod.enabled ? "Pending" : "Off"}
+                          {isLocallyDisabled
+                            ? "Off locally"
+                            : isSynced
+                              ? "Synced"
+                              : mod.enabled
+                                ? "Pending"
+                                : "Off"}
                         </span>
                       )}
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={mod.enabled && !isLocallyDisabled}
+                        aria-label={`Toggle ${mod.name} locally`}
+                        disabled={toggleDisabled}
+                        title={
+                          !mod.enabled
+                            ? "Disabled by Curator in Squad Pack"
+                            : vanillaMode
+                              ? "Disable Vanilla Mode to toggle individual mods"
+                              : isLocallyDisabled
+                                ? "Enable mod locally (restores from Staging Area if available)"
+                                : "Disable mod locally (keeps Staging Area intact for instant re-enable)"
+                        }
+                        onClick={() =>
+                          void setLocalModEnabled(mod.id, isLocallyDisabled)
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          !mod.enabled || isLocallyDisabled
+                            ? "border-white/10 bg-zinc-800"
+                            : "border-emerald-400/40 bg-emerald-500/30"
+                        } ${isTogglingThis ? "animate-pulse" : ""}`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full transition ${
+                            !mod.enabled || isLocallyDisabled
+                              ? "translate-x-0.5 bg-zinc-400"
+                              : "translate-x-4 bg-emerald-300"
+                          }`}
+                        />
+                      </button>
                     </div>
                   </div>
 

@@ -365,6 +365,7 @@ async fn full_download_and_deploy_emits_progress_stages_in_order() {
         author: "Modder".into(),
         version: "1.2.0".into(),
         enabled: true,
+        optional: false,
         load_order: 10,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -450,6 +451,7 @@ async fn deploy_failure_after_download_emits_failed_stage_with_message() {
         author: "Modder".into(),
         version: "1.0.0".into(),
         enabled: true,
+        optional: false,
         load_order: 10,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -657,6 +659,7 @@ async fn real_reqwest_transport_streams_large_archive_over_local_http_without_bl
         author: "Tester".into(),
         version: "1.0.0".into(),
         enabled: true,
+        optional: false,
         load_order: 1,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -779,6 +782,7 @@ fn dropped_archive_intake_emits_verifying_extracting_deploying_done_progress() {
             author: "Modder".into(),
             version: "1.0.0".into(),
             enabled: true,
+            optional: false,
             load_order: 10,
             requires_merge: false,
             source: ModSource::Nexus {

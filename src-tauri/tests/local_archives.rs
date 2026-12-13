@@ -47,6 +47,7 @@ fn nexus_pak_mod(
         author: "Modder".into(),
         version: "1.0.0".into(),
         enabled: true,
+        optional: false,
         load_order,
         requires_merge: false,
         source: ModSource::Nexus {

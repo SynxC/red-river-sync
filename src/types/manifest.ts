@@ -58,6 +58,7 @@ export interface ModEntry {
   author: string;
   version: string;
   enabled: boolean;
+  optional?: boolean;
   load_order: number;
   requires_merge: boolean;
   source: ModSource;

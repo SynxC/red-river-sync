@@ -260,6 +260,7 @@ fn sample_mod(
         author: "Author".into(),
         version: "1.2.0".into(),
         enabled: true,
+        optional: false,
         load_order: 10,
         requires_merge: false,
         source: ModSource::Nexus {

@@ -75,6 +75,9 @@ function makeReport(missingIds: string[], outdatedIds: string[]): SyncReport {
       expected_sha256: "a".repeat(64),
     })),
     synced_mod_ids: [],
+    locally_disabled_required_mods: [],
+    locally_disabled_optional_mods: [],
+    disabled_mods_to_clean: [],
     config_drifts: [],
     merge_required: false,
     build_mismatch: null,
@@ -106,8 +109,10 @@ describe("Update Queue reducer", () => {
       }),
       makeMod({ id: "mod-b", load_order: 20 }),
       makeMod({ id: "mod-synced", load_order: 1 }),
+      makeMod({ id: "mod-local-off", load_order: 25, optional: true }),
     ]);
     const report = makeReport(["mod-c", "mod-disabled", "mod-direct"], ["mod-a", "mod-b"]);
+    report.locally_disabled_optional_mods = ["mod-local-off"];
 
     const queue = buildUpdateQueue(manifest, report);
     assert.ok(queue, "expected a non-null Update Queue");

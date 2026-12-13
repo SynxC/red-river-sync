@@ -147,6 +147,27 @@ export interface Ue4ssSyncResult {
   settings_override_applied: boolean;
 }
 
+export type LocalModToggleStatus =
+  | "disabled"
+  | "restored_from_staging"
+  | "restored_from_archive"
+  | "needs_install"
+  | "already_in_state";
+
+export interface LocalModToggleReport {
+  mod_id: string;
+  enabled: boolean;
+  status: LocalModToggleStatus;
+  files_affected: string[];
+  cleared_merge_fingerprint: boolean;
+}
+
+export interface CleanDisabledModsReport {
+  cleaned_mod_ids: string[];
+  removed_files: string[];
+  cleared_merge_fingerprint: boolean;
+}
+
 export interface SyncReport {
   pack_name: string;
   pack_version: string;
@@ -154,6 +175,9 @@ export interface SyncReport {
   missing_mods: MissingMod[];
   outdated_mods: OutdatedMod[];
   synced_mod_ids: string[];
+  locally_disabled_required_mods: string[];
+  locally_disabled_optional_mods: string[];
+  disabled_mods_to_clean: string[];
   config_drifts: ConfigDrift[];
   merge_required: boolean;
   build_mismatch: BuildMismatch | null;

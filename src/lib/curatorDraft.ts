@@ -193,10 +193,56 @@ export interface DraftAddedModSummary {
   file_id?: number;
 }
 
+export interface DraftToggledModSummary {
+  mod_id: string;
+  name: string;
+  enabled_changed?: { from: boolean; to: boolean };
+  optional_changed?: { from: boolean; to: boolean };
+}
+
 export interface DraftChangesSummary {
   updated: DraftUpdatedModSummary[];
   added: DraftAddedModSummary[];
+  toggled: DraftToggledModSummary[];
   syncedConfigCount: number;
+}
+
+/**
+ * Returns a new Curator Draft with a Mod Entry's pack-wide `enabled` and/or
+ * `optional` flags updated cleanly (omitting `optional` when `false` to match
+ * Rust's `skip_serializing_if` serialization).
+ */
+export function updateDraftModFlags(
+  draft: CuratorDraft,
+  modId: string,
+  patch: { enabled?: boolean; optional?: boolean },
+): CuratorDraft {
+  const nextDraft = structuredClone(draft);
+  let mutated = false;
+  nextDraft.manifest.mods = nextDraft.manifest.mods.map((mod) => {
+    if (mod.id !== modId) return mod;
+    const nextMod = { ...mod };
+    if (patch.enabled !== undefined && nextMod.enabled !== patch.enabled) {
+      nextMod.enabled = patch.enabled;
+      mutated = true;
+    }
+    if (patch.optional !== undefined) {
+      const currentOpt = Boolean(nextMod.optional);
+      if (currentOpt !== patch.optional) {
+        mutated = true;
+      }
+      if (patch.optional) {
+        nextMod.optional = true;
+      } else {
+        delete nextMod.optional;
+      }
+    }
+    return nextMod;
+  });
+  if (mutated) {
+    delete nextDraft.exported_pack_version;
+  }
+  return nextDraft;
 }
 
 /**
@@ -210,6 +256,7 @@ export function summarizeDraftChanges(
   const baseById = new Map(baseManifest.mods.map((m) => [m.id, m]));
   const updated: DraftUpdatedModSummary[] = [];
   const added: DraftAddedModSummary[] = [];
+  const toggled: DraftToggledModSummary[] = [];
 
   for (const mod of draftManifest.mods) {
     const base = baseById.get(mod.id);
@@ -242,6 +289,23 @@ export function summarizeDraftChanges(
         new_file_id: newFileId,
       });
     }
+
+    const enabledChanged = base.enabled !== mod.enabled;
+    const baseOptional = Boolean(base.optional);
+    const draftOptional = Boolean(mod.optional);
+    const optionalChanged = baseOptional !== draftOptional;
+    if (enabledChanged || optionalChanged) {
+      toggled.push({
+        mod_id: mod.id,
+        name: mod.name,
+        ...(enabledChanged
+          ? { enabled_changed: { from: base.enabled, to: mod.enabled } }
+          : {}),
+        ...(optionalChanged
+          ? { optional_changed: { from: baseOptional, to: draftOptional } }
+          : {}),
+      });
+    }
   }
 
   const syncedConfigCount = draftManifest.mods.reduce(
@@ -249,7 +313,7 @@ export function summarizeDraftChanges(
     0,
   );
 
-  return { updated, added, syncedConfigCount };
+  return { updated, added, toggled, syncedConfigCount };
 }
 
 /**

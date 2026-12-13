@@ -89,6 +89,7 @@ fn pak_mod_entry(sha256: &str, version: &str, file_id: u64, from: &str) -> ModEn
         author: "Modder".to_string(),
         version: version.to_string(),
         enabled: true,
+        optional: false,
         load_order: 10,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -597,6 +598,7 @@ fn add_and_remove_ue4ss_mod_round_trip_restores_game_dir_mods_txt_and_ledger() {
         author: "KeyAuthor".to_string(),
         version: "1.2.0".to_string(),
         enabled: true,
+        optional: false,
         load_order: 20,
         requires_merge: false,
         source: ModSource::Nexus {
@@ -727,6 +729,7 @@ fn end_to_end_c2_update_c3_add_and_c4_export_round_trips_with_expected_files() {
         author: "KeyAuthor".to_string(),
         version: "1.2.0".to_string(),
         enabled: true,
+        optional: false,
         load_order: 20,
         requires_merge: false,
         source: ModSource::Nexus {

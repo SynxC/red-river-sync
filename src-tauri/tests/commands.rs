@@ -54,6 +54,7 @@ fn build_sync_snapshot_computes_merge_fingerprint_and_diff_report() {
             author: "s10th24b".to_string(),
             version: "1.4.2".to_string(),
             enabled: true,
+            optional: false,
             load_order: 10,
             requires_merge: true,
             source: ModSource::Nexus {
@@ -166,6 +167,7 @@ fn load_and_prepare_ledger_reconciles_deleted_files_and_skips_write_when_clean()
             author: "tester".to_string(),
             version: "1.4.2".to_string(),
             enabled: true,
+            optional: false,
             load_order: 10,
             requires_merge: true,
             source: ModSource::Nexus {
