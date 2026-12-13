@@ -1,5 +1,5 @@
 import type { ModEntry, SquadPackManifest } from "../types/manifest";
-import type { SyncReport } from "../types/sync";
+import type { LocalArchiveIntakeReport, SyncReport } from "../types/sync";
 
 export type UpdateQueueItemStatus =
   | "waiting"
@@ -91,6 +91,66 @@ export function buildUpdateQueue(
     watched_dir: null,
     watcher_active: false,
     watcher_error: null,
+  };
+}
+
+/**
+ * Applies the results of pre-queue local archive detection (`archives/` cache
+ * and existing files in `Downloads/`) to an initial **Update Queue**. Marks
+ * locally ingested mods `"done"`, failed local archives `"failed"`, and
+ * advances `active_index` / `nextModToOpen` to the first remaining mod (or
+ * finishes the queue with `nextModToOpen: null` when nothing remains).
+ */
+export function applyLocalArchiveIntake(
+  queue: UpdateQueueState,
+  report: LocalArchiveIntakeReport,
+): UpdateQueueTransition {
+  const ingestedIds = new Set(report.ingested.map((r) => r.mod_id));
+  const failedByModId = new Map(
+    report.failed.map((f) => [f.mod_id, f.error] as const),
+  );
+
+  const items: UpdateQueueItem[] = queue.items.map((item) => {
+    if (ingestedIds.has(item.mod_id)) {
+      return { mod_id: item.mod_id, status: "done" as const };
+    }
+    const failureError = failedByModId.get(item.mod_id);
+    if (failureError !== undefined) {
+      return {
+        mod_id: item.mod_id,
+        status: "failed" as const,
+        error: failureError,
+      };
+    }
+    return { mod_id: item.mod_id, status: "waiting" as const };
+  });
+
+  const nextIdx = items.findIndex((item) => item.status === "waiting");
+  if (nextIdx !== -1) {
+    items[nextIdx] = {
+      mod_id: items[nextIdx].mod_id,
+      status: "awaiting_download",
+    };
+    return {
+      queue: {
+        ...queue,
+        items,
+        active_index: nextIdx,
+      },
+      nextModToOpen: items[nextIdx].mod_id,
+      finished: false,
+    };
+  }
+
+  return {
+    queue: {
+      ...queue,
+      items,
+      active_index: null,
+      watcher_active: false,
+    },
+    nextModToOpen: null,
+    finished: true,
   };
 }
 

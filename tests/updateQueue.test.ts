@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  applyLocalArchiveIntake,
   buildUpdateQueue,
   cancelUpdateQueueState,
   completeQueueItem,
@@ -11,7 +12,7 @@ import {
   skipActiveQueueItem,
 } from "../src/lib/updateQueue.ts";
 import type { ModEntry, SquadPackManifest } from "../src/types/manifest.ts";
-import type { SyncReport } from "../src/types/sync.ts";
+import type { LocalArchiveIntakeReport, SyncReport } from "../src/types/sync.ts";
 
 function makeMod(overrides: Partial<ModEntry> & Pick<ModEntry, "id" | "load_order">): ModEntry {
   return {
@@ -257,5 +258,152 @@ describe("Update Queue reducer", () => {
     const alreadyEmpty = cancelUpdateQueueState(null);
     assert.equal(alreadyEmpty.queue, null);
     assert.equal(alreadyEmpty.shouldStopWatcher, false);
+  });
+});
+
+function makeIntakeResult(mod_id: string) {
+  return {
+    mod_id,
+    mod_name: mod_id,
+    version: "1.0.0",
+    sha256: "a".repeat(64),
+    archive_path: `/archives/${mod_id}`,
+    staged_dir: `/staged/${mod_id}/1.0.0`,
+    deployed_files: [`Content/Paks/${mod_id}_P.pak`],
+  };
+}
+
+describe("applyLocalArchiveIntake", () => {
+  it("finishes the queue with no page to open when every queued mod was matched locally", () => {
+    const manifest = makeManifest([
+      makeMod({ id: "mod-a", load_order: 10 }),
+      makeMod({ id: "mod-b", load_order: 20 }),
+    ]);
+    const report = makeReport(["mod-a", "mod-b"], []);
+    const built = buildUpdateQueue(manifest, report)!;
+
+    const localReport: LocalArchiveIntakeReport = {
+      ingested: [makeIntakeResult("mod-a"), makeIntakeResult("mod-b")],
+      failed: [],
+      remaining_mod_ids: [],
+    };
+
+    const result = applyLocalArchiveIntake(built, localReport);
+    assert.equal(result.finished, true);
+    assert.equal(result.nextModToOpen, null);
+    assert.equal(result.queue.active_index, null);
+    assert.equal(result.queue.watcher_active, false);
+    assert.deepEqual(
+      result.queue.items.map((i) => [i.mod_id, i.status]),
+      [
+        ["mod-a", "done"],
+        ["mod-b", "done"],
+      ],
+    );
+    assert.deepEqual(getQueueProgress(result.queue), {
+      done: 2,
+      settled: 2,
+      total: 2,
+      isFinished: true,
+    });
+  });
+
+  it("marks locally ingested and failed mods and activates the first remaining mod", () => {
+    const manifest = makeManifest([
+      makeMod({ id: "mod-a", load_order: 10 }),
+      makeMod({ id: "mod-b", load_order: 20 }),
+      makeMod({ id: "mod-c", load_order: 30 }),
+      makeMod({ id: "mod-d", load_order: 40 }),
+    ]);
+    const report = makeReport(["mod-a", "mod-b", "mod-c", "mod-d"], []);
+    const built = buildUpdateQueue(manifest, report)!;
+
+    const localReport: LocalArchiveIntakeReport = {
+      ingested: [makeIntakeResult("mod-a")],
+      failed: [
+        {
+          mod_id: "mod-b",
+          archive_path: "/Downloads/mod-b.zip",
+          error: "install rule folder missing",
+        },
+      ],
+      remaining_mod_ids: ["mod-c", "mod-d"],
+    };
+
+    const result = applyLocalArchiveIntake(built, localReport);
+    assert.equal(result.finished, false);
+    assert.equal(result.nextModToOpen, "mod-c");
+    assert.equal(result.queue.active_index, 2);
+    assert.deepEqual(result.queue.items, [
+      { mod_id: "mod-a", status: "done" },
+      {
+        mod_id: "mod-b",
+        status: "failed",
+        error: "install rule folder missing",
+      },
+      { mod_id: "mod-c", status: "awaiting_download" },
+      { mod_id: "mod-d", status: "waiting" },
+    ]);
+  });
+
+  it("keeps the first mod active when a later mod is matched locally", () => {
+    const manifest = makeManifest([
+      makeMod({ id: "mod-a", load_order: 10 }),
+      makeMod({ id: "mod-b", load_order: 20 }),
+      makeMod({ id: "mod-c", load_order: 30 }),
+    ]);
+    const report = makeReport(["mod-a", "mod-b", "mod-c"], []);
+    const built = buildUpdateQueue(manifest, report)!;
+
+    const localReport: LocalArchiveIntakeReport = {
+      ingested: [makeIntakeResult("mod-b")],
+      failed: [],
+      remaining_mod_ids: ["mod-a", "mod-c"],
+    };
+
+    const result = applyLocalArchiveIntake(built, localReport);
+    assert.equal(result.finished, false);
+    assert.equal(result.nextModToOpen, "mod-a");
+    assert.equal(result.queue.active_index, 0);
+    assert.deepEqual(
+      result.queue.items.map((i) => [i.mod_id, i.status]),
+      [
+        ["mod-a", "awaiting_download"],
+        ["mod-b", "done"],
+        ["mod-c", "waiting"],
+      ],
+    );
+
+    // Completing mod-a later skips already-done mod-b and opens mod-c.
+    const next = completeQueueItem(result.queue, "mod-a");
+    assert.equal(next.nextModToOpen, "mod-c");
+    assert.equal(next.queue.active_index, 2);
+  });
+
+  it("keeps initial order and first active item when zero local archives match", () => {
+    const manifest = makeManifest([
+      makeMod({ id: "mod-a", load_order: 10 }),
+      makeMod({ id: "mod-b", load_order: 20 }),
+    ]);
+    const report = makeReport(["mod-a", "mod-b"], []);
+    const built = buildUpdateQueue(manifest, report)!;
+
+    const localReport: LocalArchiveIntakeReport = {
+      ingested: [],
+      failed: [],
+      remaining_mod_ids: ["mod-a", "mod-b"],
+    };
+
+    const result = applyLocalArchiveIntake(built, localReport);
+    assert.equal(result.finished, false);
+    assert.equal(result.nextModToOpen, "mod-a");
+    assert.equal(result.queue.active_index, 0);
+    assert.deepEqual(
+      result.queue.items.map((i) => [i.mod_id, i.status]),
+      [
+        ["mod-a", "awaiting_download"],
+        ["mod-b", "waiting"],
+      ],
+    );
   });
 });

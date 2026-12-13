@@ -160,6 +160,7 @@ pub fn run() {
             commands::sync_configs,
             commands::sync_ue4ss,
             commands::get_default_downloads_dir,
+            commands::ingest_existing_local_archives,
             commands::start_downloads_watcher,
             commands::untrack_downloads_watcher_mod,
             commands::stop_downloads_watcher,
