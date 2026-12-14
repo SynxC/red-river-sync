@@ -58,6 +58,36 @@ pub(crate) fn ensure_not_vanilla_mode(ledger: &DeploymentLedger) -> Result<(), D
     Ok(())
 }
 
+pub(crate) fn prune_empty_ancestors(start_dir: &Path, stop_dirs: &[PathBuf]) {
+    let mut current = Some(start_dir);
+    while let Some(dir) = current {
+        if stop_dirs.iter().any(|stop| stop == dir) {
+            break;
+        }
+        let is_empty = fs::read_dir(dir)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        if !is_empty {
+            break;
+        }
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        current = dir.parent();
+    }
+}
+
+pub(crate) fn rel_dir_prefix(dir: &Path, project_dir: &Path) -> String {
+    let Ok(rel) = dir.strip_prefix(project_dir) else {
+        return String::new();
+    };
+    let mut norm = normalize_rel_path(rel);
+    if !norm.is_empty() && !norm.ends_with('/') {
+        norm.push('/');
+    }
+    norm
+}
+
 pub(crate) fn sanitize_rel_path(path: &Path) -> Result<PathBuf, DeployError> {
     let raw = path.to_string_lossy().replace('\\', "/");
     let mut clean = PathBuf::new();

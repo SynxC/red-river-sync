@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::curator_draft::{CuratorDraft, CuratorDraftError};
+use crate::deploy::prune_empty_ancestors;
 use crate::downloader::{ModUpdateProgress, ModUpdateStage, ProgressSink};
 use crate::downloads_watcher::is_supported_archive_path;
 use crate::intake::{stage_and_deploy_mod_with_progress, IntakeError};
@@ -824,25 +825,6 @@ pub fn add_mod_to_curator_draft(
     ));
 
     Ok(next_draft)
-}
-
-fn prune_empty_ancestors(start_dir: &Path, stop_dirs: &[PathBuf]) {
-    let mut current = Some(start_dir);
-    while let Some(dir) = current {
-        if stop_dirs.iter().any(|stop| stop == dir) {
-            break;
-        }
-        let is_empty = fs::read_dir(dir)
-            .map(|mut it| it.next().is_none())
-            .unwrap_or(false);
-        if !is_empty {
-            break;
-        }
-        if fs::remove_dir(dir).is_err() {
-            break;
-        }
-        current = dir.parent();
-    }
 }
 
 /// Removes a mod that was added in the current **Curator Draft** (`added_mod_ids`):

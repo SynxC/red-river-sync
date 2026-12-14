@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::deploy::{
     collect_files_recursive, copy_and_record_file, copy_tree_and_record, ensure_not_vanilla_mode,
-    resolve_staged_source, DeployError,
+    rel_dir_prefix, resolve_staged_source, DeployError,
 };
 use crate::layout::AppDataLayout;
-use crate::ledger::{normalize_rel_path, DeploymentLedger};
+use crate::ledger::DeploymentLedger;
 use crate::platform::GameInstall;
 use crate::quarantine::prune_empty_subdirs;
 use crate::staging::sha256_file;
@@ -291,17 +291,6 @@ pub fn migrate_legacy_paks_mods_to_paks_dir(
     }
 
     Ok(report)
-}
-
-fn rel_dir_prefix(dir: &Path, project_dir: &Path) -> String {
-    let Ok(rel) = dir.strip_prefix(project_dir) else {
-        return String::new();
-    };
-    let mut norm = normalize_rel_path(rel);
-    if !norm.is_empty() && !norm.ends_with('/') {
-        norm.push('/');
-    }
-    norm
 }
 
 fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {

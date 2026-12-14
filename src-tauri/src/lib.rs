@@ -21,6 +21,7 @@ pub mod nxm;
 pub mod nxm_registry;
 pub mod platform;
 pub mod quarantine;
+pub mod reconcile;
 pub mod settings;
 pub mod staging;
 pub mod ue4ss_compat;

@@ -394,9 +394,7 @@ pub fn ingest_existing_local_archives(
         .filter_map(|id| mod_by_id.get(id.as_str()).copied())
         .collect();
 
-    let mut ingested: Vec<IntakeResult> = Vec::new();
-    let mut failed: Vec<LocalArchiveFailure> = Vec::new();
-    let mut settled_ids: HashSet<String> = HashSet::new();
+    let mut session = LocalArchiveIntakeSession::new(install, layout, sink);
 
     // 1. Check local archives/ cache (`archives/<expected_sha256>`).
     let archives_dir = layout.archives_dir();
@@ -413,23 +411,13 @@ pub fn ingest_existing_local_archives(
             continue;
         }
 
-        record_local_archive_intake(
-            &cached_path,
-            &expected_sha,
-            mod_entry,
-            install,
-            layout,
-            sink,
-            &mut settled_ids,
-            &mut ingested,
-            &mut failed,
-        )?;
+        session.ingest_match(&cached_path, &expected_sha, mod_entry)?;
     }
 
     // 2. Scan existing completed archives in the resolved Downloads directory.
     let mut pending_by_sha: HashMap<String, Vec<&ModEntry>> = HashMap::new();
     for mod_entry in &queued_entries {
-        if settled_ids.contains(&mod_entry.id) {
+        if session.is_settled(&mod_entry.id) {
             continue;
         }
         let expected_sha = mod_entry.sha256.trim().to_ascii_lowercase();
@@ -469,33 +457,84 @@ pub fn ingest_existing_local_archives(
                     };
 
                     for mod_entry in matched_entries {
-                        record_local_archive_intake(
-                            &path,
-                            &actual_sha,
-                            mod_entry,
-                            install,
-                            layout,
-                            sink,
-                            &mut settled_ids,
-                            &mut ingested,
-                            &mut failed,
-                        )?;
+                        session.ingest_match(&path, &actual_sha, mod_entry)?;
                     }
                 }
             }
         }
     }
 
-    let remaining_mod_ids = ordered_queued_ids
-        .into_iter()
-        .filter(|id| !settled_ids.contains(id))
-        .collect();
+    Ok(session.into_report(ordered_queued_ids))
+}
 
-    Ok(LocalArchiveIntakeReport {
-        ingested,
-        failed,
-        remaining_mod_ids,
-    })
+struct LocalArchiveIntakeSession<'a> {
+    install: &'a GameInstall,
+    layout: &'a AppDataLayout,
+    sink: &'a dyn ProgressSink,
+    settled_ids: HashSet<String>,
+    ingested: Vec<IntakeResult>,
+    failed: Vec<LocalArchiveFailure>,
+}
+
+impl<'a> LocalArchiveIntakeSession<'a> {
+    fn new(install: &'a GameInstall, layout: &'a AppDataLayout, sink: &'a dyn ProgressSink) -> Self {
+        Self {
+            install,
+            layout,
+            sink,
+            settled_ids: HashSet::new(),
+            ingested: Vec::new(),
+            failed: Vec::new(),
+        }
+    }
+
+    fn is_settled(&self, mod_id: &str) -> bool {
+        self.settled_ids.contains(mod_id)
+    }
+
+    fn ingest_match(
+        &mut self,
+        archive_path: &Path,
+        actual_sha256: &str,
+        mod_entry: &ModEntry,
+    ) -> Result<(), IntakeError> {
+        match ingest_matched_local_archive(
+            archive_path,
+            actual_sha256,
+            mod_entry,
+            self.install,
+            self.layout,
+            self.sink,
+        ) {
+            Ok(result) => {
+                self.settled_ids.insert(mod_entry.id.clone());
+                self.ingested.push(result);
+                Ok(())
+            }
+            Err(IntakeError::VanillaModeActive) => Err(IntakeError::VanillaModeActive),
+            Err(err) => {
+                self.settled_ids.insert(mod_entry.id.clone());
+                self.failed.push(LocalArchiveFailure {
+                    mod_id: mod_entry.id.clone(),
+                    archive_path: archive_path.to_string_lossy().into_owned(),
+                    error: err.to_string(),
+                });
+                Ok(())
+            }
+        }
+    }
+
+    fn into_report(self, ordered_queued_ids: Vec<String>) -> LocalArchiveIntakeReport {
+        let remaining_mod_ids = ordered_queued_ids
+            .into_iter()
+            .filter(|id| !self.settled_ids.contains(id))
+            .collect();
+        LocalArchiveIntakeReport {
+            ingested: self.ingested,
+            failed: self.failed,
+            remaining_mod_ids,
+        }
+    }
 }
 
 fn ingest_matched_local_archive(
@@ -557,38 +596,6 @@ fn ingest_matched_local_archive(
                 ));
             }
             Err(err)
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn record_local_archive_intake(
-    archive_path: &Path,
-    actual_sha256: &str,
-    mod_entry: &ModEntry,
-    install: &GameInstall,
-    layout: &AppDataLayout,
-    sink: &dyn ProgressSink,
-    settled_ids: &mut HashSet<String>,
-    ingested: &mut Vec<IntakeResult>,
-    failed: &mut Vec<LocalArchiveFailure>,
-) -> Result<(), IntakeError> {
-    match ingest_matched_local_archive(archive_path, actual_sha256, mod_entry, install, layout, sink)
-    {
-        Ok(result) => {
-            settled_ids.insert(mod_entry.id.clone());
-            ingested.push(result);
-            Ok(())
-        }
-        Err(IntakeError::VanillaModeActive) => Err(IntakeError::VanillaModeActive),
-        Err(err) => {
-            settled_ids.insert(mod_entry.id.clone());
-            failed.push(LocalArchiveFailure {
-                mod_id: mod_entry.id.clone(),
-                archive_path: archive_path.to_string_lossy().into_owned(),
-                error: err.to_string(),
-            });
-            Ok(())
         }
     }
 }

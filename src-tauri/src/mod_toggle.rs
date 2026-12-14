@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::deploy::{sanitize_rel_path, DeployError};
+use crate::deploy::{prune_empty_ancestors, rel_dir_prefix, sanitize_rel_path, DeployError};
 use crate::intake::{
     deploy_staged_mod_rules, derive_lua_mod_folder_name, stage_and_deploy_mod, IntakeError,
 };
@@ -78,25 +78,6 @@ fn stop_dirs_for_install(install: &GameInstall) -> Vec<PathBuf> {
     ]
 }
 
-fn prune_empty_ancestors(start_dir: &Path, stop_dirs: &[PathBuf]) {
-    let mut current = Some(start_dir);
-    while let Some(dir) = current {
-        if stop_dirs.iter().any(|stop| stop == dir) {
-            break;
-        }
-        let is_empty = fs::read_dir(dir)
-            .map(|mut it| it.next().is_none())
-            .unwrap_or(false);
-        if !is_empty {
-            break;
-        }
-        if fs::remove_dir(dir).is_err() {
-            break;
-        }
-        current = dir.parent();
-    }
-}
-
 fn sanitize_safe_rel_path(raw: &str) -> Result<PathBuf, ModToggleError> {
     if raw.is_empty() {
         return Err(ModToggleError::UnsafePath(raw.to_string()));
@@ -109,18 +90,29 @@ fn sanitize_safe_rel_path(raw: &str) -> Result<PathBuf, ModToggleError> {
     Ok(clean)
 }
 
+fn remove_tracked_file(
+    install: &GameInstall,
+    stop_dirs: &[PathBuf],
+    ledger: &mut DeploymentLedger,
+    rel_path: &str,
+) -> Result<(), ModToggleError> {
+    let safe_rel = sanitize_safe_rel_path(rel_path)?;
+    let abs_path = install.project_dir.join(&safe_rel);
+    match fs::remove_file(&abs_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(ModToggleError::Io(err)),
+    }
+    if let Some(parent) = abs_path.parent() {
+        prune_empty_ancestors(parent, stop_dirs);
+    }
+    ledger.files.remove(rel_path);
+    Ok(())
+}
+
 fn ue4ss_mods_rel_prefix(install: &GameInstall) -> Option<String> {
-    let ue4ss_mods_dir = install.ue4ss_dir.join("Mods");
-    ue4ss_mods_dir
-        .strip_prefix(&install.project_dir)
-        .ok()
-        .map(|rel| {
-            let mut prefix = normalize_rel_path(rel);
-            if !prefix.is_empty() && !prefix.ends_with('/') {
-                prefix.push('/');
-            }
-            prefix
-        })
+    let prefix = rel_dir_prefix(&install.ue4ss_dir.join("Mods"), &install.project_dir);
+    (!prefix.is_empty()).then_some(prefix)
 }
 
 fn collect_ue4ss_folders(
@@ -252,17 +244,7 @@ fn disable_local_mod(
     let mut removed_paths: Vec<String> = Vec::with_capacity(owned.len());
 
     for (rel_path, entry) in owned {
-        let safe_rel = sanitize_safe_rel_path(&rel_path)?;
-        let abs_path = install.project_dir.join(&safe_rel);
-        match fs::remove_file(&abs_path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(ModToggleError::Io(err)),
-        }
-        if let Some(parent) = abs_path.parent() {
-            prune_empty_ancestors(parent, &stop_dirs);
-        }
-        ledger.files.remove(&rel_path);
+        remove_tracked_file(install, &stop_dirs, ledger, &rel_path)?;
         removed_paths.push(rel_path.clone());
         snapshot.insert(rel_path, entry);
     }
@@ -536,17 +518,7 @@ pub fn cleanup_disabled_mods(
         }
 
         for rel_path in &owned_paths {
-            let safe_rel = sanitize_safe_rel_path(rel_path)?;
-            let abs_path = install.project_dir.join(&safe_rel);
-            match fs::remove_file(&abs_path) {
-                Ok(()) => {}
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                Err(err) => return Err(ModToggleError::Io(err)),
-            }
-            if let Some(parent) = abs_path.parent() {
-                prune_empty_ancestors(parent, &stop_dirs);
-            }
-            ledger.files.remove(rel_path);
+            remove_tracked_file(install, &stop_dirs, ledger, rel_path)?;
             report.removed_files.push(rel_path.clone());
         }
 

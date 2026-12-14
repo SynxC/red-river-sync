@@ -6,7 +6,9 @@ use std::path::{Component, Path};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::deploy::{is_vanilla_or_merged_pak_stem, record_shared_file, DeployError};
+use crate::deploy::{
+    is_vanilla_or_merged_pak_stem, record_shared_file, rel_dir_prefix, DeployError,
+};
 use crate::layout::AppDataLayout;
 use crate::ledger::{normalize_rel_path, DeployedFile, DeploymentLedger};
 use crate::manifest::{InstallTarget, ManifestError, ModEntry, SquadPackManifest};
@@ -716,18 +718,6 @@ fn is_mod_already_synced(mod_entry: &ModEntry, ledger: &DeploymentLedger) -> boo
         installed.version == mod_entry.version
             && installed.sha256.eq_ignore_ascii_case(&mod_entry.sha256)
     })
-}
-
-fn rel_dir_prefix(dir: &Path, project_dir: &Path) -> String {
-    let rel = dir
-        .strip_prefix(project_dir)
-        .map(normalize_rel_path)
-        .unwrap_or_default();
-    if rel.is_empty() || rel.ends_with('/') {
-        rel
-    } else {
-        format!("{rel}/")
-    }
 }
 
 fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {

@@ -306,26 +306,12 @@ pub fn normalize_github_raw_base_url(input: &str) -> Result<String, FetchError> 
         return Err(FetchError::InvalidUrl(input.to_string()));
     }
 
-    if let Some(rest) = trimmed
-        .strip_prefix("https://github.com/")
-        .or_else(|| trimmed.strip_prefix("http://github.com/"))
-    {
-        let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-        if parts.len() < 2 {
-            return Err(FetchError::InvalidUrl(input.to_string()));
-        }
-        let owner = parts[0];
-        let repo = parts[1].strip_suffix(".git").unwrap_or(parts[1]);
-        let branch = match parts.get(2).copied() {
-            Some("tree") | Some("blob") => parts
-                .get(3)
-                .copied()
-                .ok_or_else(|| FetchError::InvalidUrl(input.to_string()))?,
-            None => "main",
-            Some(_) => return Err(FetchError::InvalidUrl(input.to_string())),
-        };
+    if trimmed.starts_with("https://github.com/") || trimmed.starts_with("http://github.com/") {
+        let target = parse_github_repo_target(trimmed)?;
+        let branch = target.branch.as_deref().unwrap_or("main");
         return Ok(format!(
-            "https://raw.githubusercontent.com/{owner}/{repo}/{branch}"
+            "https://raw.githubusercontent.com/{}/{}/{branch}",
+            target.owner, target.repo
         ));
     }
 
