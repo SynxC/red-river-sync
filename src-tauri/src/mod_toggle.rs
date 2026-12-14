@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::deploy::{
-    deploy_lua_mod, deploy_pak_mod, DeployError, LuaModSpec, PakTarget,
+use crate::deploy::{sanitize_rel_path, DeployError};
+use crate::intake::{
+    deploy_staged_mod_rules, derive_lua_mod_folder_name, stage_and_deploy_mod, IntakeError,
 };
-use crate::intake::{derive_lua_mod_folder_name, stage_and_deploy_mod, IntakeError};
 use crate::layout::AppDataLayout;
 use crate::ledger::{normalize_rel_path, DeployedFile, DeploymentLedger, LedgerError};
 use crate::manifest::{InstallTarget, ModEntry, SquadPackManifest};
@@ -101,22 +101,9 @@ fn sanitize_safe_rel_path(raw: &str) -> Result<PathBuf, ModToggleError> {
     if raw.is_empty() {
         return Err(ModToggleError::UnsafePath(raw.to_string()));
     }
-    let normalized = raw.replace('\\', "/");
-    let mut clean = PathBuf::new();
-    let mut has_normal = false;
-    for component in Path::new(&normalized).components() {
-        match component {
-            Component::Normal(part) => {
-                clean.push(part);
-                has_normal = true;
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(ModToggleError::UnsafePath(raw.to_string()));
-            }
-        }
-    }
-    if !has_normal {
+    let clean = sanitize_rel_path(Path::new(raw))
+        .map_err(|_| ModToggleError::UnsafePath(raw.to_string()))?;
+    if clean.as_os_str().is_empty() {
         return Err(ModToggleError::UnsafePath(raw.to_string()));
     }
     Ok(clean)
@@ -144,13 +131,22 @@ fn collect_ue4ss_folders(
     // Map folder name -> whether it should be enabled in mods.txt when active.
     let mut folders: BTreeMap<String, bool> = BTreeMap::new();
 
-    for rule in &mod_entry.install_rules {
-        if rule.to == InstallTarget::Ue4ssMods {
-            let folder = derive_lua_mod_folder_name(&rule.from, &mod_entry.id);
-            let enable = rule.enable_in_mods_txt.unwrap_or(true);
-            folders.insert(folder, enable);
-        }
-    }
+    let ue4ss_rules: Vec<(String, bool)> = mod_entry
+        .install_rules
+        .iter()
+        .filter(|rule| rule.to == InstallTarget::Ue4ssMods)
+        .map(|rule| {
+            (
+                derive_lua_mod_folder_name(&rule.from, &mod_entry.id),
+                rule.enable_in_mods_txt.unwrap_or(true),
+            )
+        })
+        .collect();
+    let default_enable = if ue4ss_rules.is_empty() {
+        true
+    } else {
+        ue4ss_rules.iter().any(|(_, enable)| *enable)
+    };
 
     if let Some(prefix) = ue4ss_mods_rel_prefix(install) {
         let prefix_lower = prefix.to_ascii_lowercase();
@@ -160,9 +156,22 @@ fn collect_ue4ss_folders(
                 let rest = &norm[prefix.len()..];
                 if let Some((folder, _)) = rest.split_once('/') {
                     if !folder.is_empty() && !folder.eq_ignore_ascii_case("shared") {
-                        folders.entry(folder.to_string()).or_insert(true);
+                        let should_enable = ue4ss_rules
+                            .iter()
+                            .find(|(derived, _)| derived.eq_ignore_ascii_case(folder))
+                            .map(|(_, enable)| *enable)
+                            .unwrap_or(default_enable);
+                        folders.insert(folder.to_string(), should_enable);
                     }
                 }
+            }
+        }
+    }
+
+    if folders.is_empty() {
+        for (folder, enable) in ue4ss_rules {
+            if enable {
+                folders.insert(folder, true);
             }
         }
     }
@@ -384,7 +393,7 @@ fn enable_local_mod(
     let staged_dir = layout.staged_dir(&mod_entry.id, &mod_entry.version);
     if staged_dir.is_dir() && !mod_entry.install_rules.is_empty() {
         if let Ok(restored_paths) =
-            redeploy_from_staged_dir(mod_entry, &staged_dir, install, layout, ledger)
+            deploy_staged_mod_rules(mod_entry, &staged_dir, install, layout, ledger)
         {
             ledger.record_mod(
                 &mod_entry.id,
@@ -453,58 +462,6 @@ fn all_snapshot_sources_present(
             .map(|clean| layout.root().join(clean).is_file())
             .unwrap_or(false)
     })
-}
-
-fn redeploy_from_staged_dir(
-    mod_entry: &ModEntry,
-    staged_dir: &Path,
-    install: &GameInstall,
-    layout: &AppDataLayout,
-    ledger: &mut DeploymentLedger,
-) -> Result<Vec<String>, DeployError> {
-    let mut deployed_files = Vec::new();
-    for rule in &mod_entry.install_rules {
-        let rule_files = match rule.to {
-            InstallTarget::PaksMods => deploy_pak_mod(
-                install,
-                layout,
-                staged_dir,
-                Path::new(&rule.from),
-                PakTarget::PaksMods,
-                &mod_entry.id,
-                ledger,
-            )?,
-            InstallTarget::LogicMods => deploy_pak_mod(
-                install,
-                layout,
-                staged_dir,
-                Path::new(&rule.from),
-                PakTarget::LogicMods,
-                &mod_entry.id,
-                ledger,
-            )?,
-            InstallTarget::Ue4ssMods => {
-                let folder_name = derive_lua_mod_folder_name(&rule.from, &mod_entry.id);
-                let enable = rule.enable_in_mods_txt.unwrap_or(true);
-                deploy_lua_mod(
-                    install,
-                    layout,
-                    &LuaModSpec {
-                        staged_dir,
-                        from: Path::new(&rule.from),
-                        mod_folder_name: &folder_name,
-                        mod_id: &mod_entry.id,
-                        enable_in_mods_txt: enable,
-                    },
-                    ledger,
-                )?
-            }
-        };
-        deployed_files.extend(rule_files);
-    }
-    deployed_files.sort();
-    deployed_files.dedup();
-    Ok(deployed_files)
 }
 
 fn restore_ue4ss_mods_txt(

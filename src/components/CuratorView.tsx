@@ -1198,15 +1198,21 @@ export function CuratorView() {
                 </span>{" "}
                 permission in Settings.
               </span>
-              {!publishReadiness.canPublish && publishReadiness.reason && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("settings")}
-                  className="text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
-                >
-                  {publishReadiness.reason}
-                </button>
-              )}
+              {!publishReadiness.canPublish &&
+                publishReadiness.reason &&
+                (publishReadiness.needsSettings ? (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("settings")}
+                    className="text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    {publishReadiness.reason}
+                  </button>
+                ) : (
+                  <span className="text-amber-300">
+                    {publishReadiness.reason}
+                  </span>
+                ))}
             </div>
           </div>
 

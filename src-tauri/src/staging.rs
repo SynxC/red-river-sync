@@ -61,6 +61,15 @@ pub fn sha256_file(path: &Path) -> Result<String, StagingError> {
     Ok(hex)
 }
 
+pub(crate) fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
 /// Extracts a `.zip`, `.7z`, or `.rar` archive into `target_dir` without
 /// verifying a pre-known SHA-256 hash. Used by Curator archive inspection and
 /// layout validation before staging.

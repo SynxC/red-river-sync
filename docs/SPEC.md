@@ -19,13 +19,13 @@
 - **Synced Configs:** Support `always_sync` (default, backs up local file before overwrite) and `seed_once` (writes only if target file does not yet exist).
 - **IRR Mod Merger integration:** Check for `.NET 8.0 Runtime`, track **Merge Fingerprint**, launch `irr-mod-merger.exe` in a visible Windows terminal, and verify `pakchunk999-irrmm_P` in `Content/Paks/` on exit.
 - **Steam Game Update Guard & Launcher:** Auto-detect Steam game directory and `Test_C` / `IncursionRedRiver` subfolder, read `appmanifest_*.acf` `buildid`, warn on mismatch, and launch via `steam://rungameid/...` with a soft pre-flight warning ("Launch Anyway" override).
-- **Lightweight Curator Mode (v1):** Hidden behind a Settings toggle; checks Nexus API for newer versions of tracked **Mod Entries** and exports `manifest.json` + `configs/` to a local folder for manual Git commit/push.
+- **Lightweight Curator Mode (v1):** Hidden behind a Settings toggle; checks Nexus API for newer versions of tracked **Mod Entries**, edits pack-wide `enabled`/`optional` flags, exports `manifest.json` + `configs/` to a local folder, and supports direct atomic publishing to GitHub via the Git Data API using an optional GitHub PAT.
 - **Auto-Updates:** `tauri-plugin-updater` + GitHub Actions (`windows-latest`) publishing signed releases and `latest.json`.
 
 ### Explicitly Out of Scope (v1)
 - Private file mirror hosting (e.g., Cloudflare R2) — deferred, though `manifest.json` uses a tagged `source` union (`nexus` vs. `direct`) so it can be added without breaking schema compatibility.
 - Nexus SSO WebSocket auth (requires Nexus staff approval for an application slug).
-- In-app GitHub OAuth / direct commit & push from Curator Mode.
+- In-app GitHub OAuth flow (uses a user-provided fine-grained GitHub PAT instead).
 
 ---
 
@@ -49,7 +49,7 @@ Isolate OS-specific operations so macOS development exercises the full app again
 ├── backups/
 │   ├── pre-existing/          # Quarantined unmanaged files from first sync
 │   └── configs/               # Timestamped backups prior to always_sync overwrites
-├── ledger.json                # Deployment Ledger (every managed file path + hash + merge_fingerprint)
+├── ledger.json                # Deployment Ledger (every managed file path + hash + merge_fingerprint + locally_disabled_mods)
 └── settings.json              # Game path, Nexus API key, manifest URL, optional GitHub PAT, curator_mode, nxm_backup
 ```
 
@@ -59,7 +59,7 @@ Isolate OS-specific operations so macOS development exercises the full app again
 - `ue4ss`: `{ version, source: { type: "direct", url }, sha256, settings_override? }`
 - `irr_mod_merger`: `{ required, nexus_mod_id, nexus_file_id, version }`
 - `mods[]`:
-  - `id`, `name`, `author`, `version`, `enabled`, `load_order`, `requires_merge`
+  - `id`, `name`, `author`, `version`, `enabled`, `optional?` (defaults to `false`, `schema_version: 1`), `load_order`, `requires_merge`
   - `source`: `{ type: "nexus", game_domain, mod_id, file_id }` (or future `{ type: "direct", url }`)
   - `sha256`
   - `install_rules[]`: `{ from, to: "paks_mods" | "logic_mods" | "ue4ss_mods", enable_in_mods_txt?: boolean }` (`"paks_mods"` deploys `.pak`/`.ucas`/`.utoc` flat into `Content/Paks/` while keeping the v1 enum value unchanged)
@@ -74,6 +74,6 @@ Isolate OS-specific operations so macOS development exercises the full app again
   - **Hero Status Banner:** Pack version + Steam build match indicator, clear headline (`"Your squad pack is up to date."` vs. `"2 mods need attention before co-op."`), primary CTA (**Launch Incursion Red River** / **Run IRR Mod Merger**), drag-and-drop archive overlay.
   - **Needs Attention Block:** Missing/outdated mods with direct **"Download on Nexus →"** button opening the exact file page (`https://www.nexusmods.com/{game_domain}/mods/{mod_id}?tab=files&file_id={file_id}`).
   - **Synced & Ready List:** Expandable rows showing mod description, type tags (`PAK`, `UE4SS`, `MERGE`), and **Synced Config** paths + policy pills (`always_sync` / `seed_once`).
-- **Mods View:** Full searchable/filterable list of **Mod Entries** + UE4SS `mods.txt` load order inspection.
-- **Curator View:** "Check Nexus Updates" button (respecting `x-rl-hourly-remaining` / `x-rl-daily-remaining` headers) + "Export Squad Pack" (writes `manifest.json` + copies local configs to chosen folder).
+- **Mods View:** Full searchable/filterable list of **Mod Entries** with per-mod local enable/disable toggles + UE4SS `mods.txt` load order inspection.
+- **Curator View:** "Check Nexus Updates" button (respecting `x-rl-hourly-remaining` / `x-rl-daily-remaining` headers), pack-wide `enabled`/`optional` toggles, "Publish to GitHub" (one atomic commit via the Git Data API using a PAT), and "Export Squad Pack" (writes `manifest.json` + copies local configs to chosen folder).
 - **Settings View:** Game path (auto-detected + browse), Personal API Key (+ link to Nexus API Keys page + "Verify Key"), opt-in **`nxm://` Handler** toggle (with prior-handler restore), IRR Mod Merger `.exe` path + `.NET 8.0` check, Squad Pack GitHub URL (+ optional PAT), Curator Mode toggle, and App Update check.

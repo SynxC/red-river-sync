@@ -278,10 +278,26 @@ describe("GitHub Publish helpers (R4)", () => {
     assert.deepEqual(getGitHubPublishReadiness(base), {
       canPublish: true,
       reason: null,
+      needsSettings: false,
     });
+
+    const missingUrl = getGitHubPublishReadiness({
+      ...base,
+      squadPackUrl: "  ",
+    });
+    assert.equal(missingUrl.canPublish, false);
+    assert.equal(missingUrl.needsSettings, true);
+
+    const invalidUrl = getGitHubPublishReadiness({
+      ...base,
+      squadPackUrl: "https://example.com/squad/pack",
+    });
+    assert.equal(invalidUrl.canPublish, false);
+    assert.equal(invalidUrl.needsSettings, true);
 
     const missingPat = getGitHubPublishReadiness({ ...base, githubPat: "  " });
     assert.equal(missingPat.canPublish, false);
+    assert.equal(missingPat.needsSettings, true);
     assert.match(missingPat.reason ?? "", /Contents: Read & Write/);
 
     const incompatible = getGitHubPublishReadiness({
@@ -289,6 +305,7 @@ describe("GitHub Publish helpers (R4)", () => {
       hasUe4ssIncompatible: true,
     });
     assert.equal(incompatible.canPublish, false);
+    assert.equal(incompatible.needsSettings, false);
     assert.match(incompatible.reason ?? "", /UE4SS/i);
 
     const sandbox = getGitHubPublishReadiness({
@@ -296,6 +313,7 @@ describe("GitHub Publish helpers (R4)", () => {
       squadPackUrl: "sandbox://demo-pack",
     });
     assert.equal(sandbox.canPublish, false);
+    assert.equal(sandbox.needsSettings, true);
     assert.match(sandbox.reason ?? "", /Sandbox/i);
 
     const emptyVersion = getGitHubPublishReadiness({
@@ -303,9 +321,18 @@ describe("GitHub Publish helpers (R4)", () => {
       packVersion: " ",
     });
     assert.equal(emptyVersion.canPublish, false);
+    assert.equal(emptyVersion.needsSettings, false);
+
+    const emptyBuildId = getGitHubPublishReadiness({
+      ...base,
+      testedSteamBuildId: " ",
+    });
+    assert.equal(emptyBuildId.canPublish, false);
+    assert.equal(emptyBuildId.needsSettings, false);
 
     const busy = getGitHubPublishReadiness({ ...base, busy: true });
     assert.equal(busy.canPublish, false);
+    assert.equal(busy.needsSettings, false);
   });
 });
 

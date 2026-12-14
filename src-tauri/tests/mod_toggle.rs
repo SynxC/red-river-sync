@@ -544,3 +544,84 @@ fn reinstalling_a_locally_disabled_mod_clears_local_disable_state() {
     assert!(!ledger.disabled_mod_files.contains_key("reinstall-mod"));
     assert!(install.paks_dir.join("Reinstall_P.pak").is_file());
 }
+
+#[test]
+fn local_toggle_adopted_ue4ss_mod_with_flat_rule_does_not_write_phantom_mods_txt_entry() {
+    let temp = TempDir::new().unwrap();
+    let install = create_mock_game_dir(temp.path()).unwrap();
+    let layout = AppDataLayout::new(temp.path().join("appdata"));
+    let mut ledger = DeploymentLedger::default();
+    seed_synced_ue4ss(&install, &mut ledger);
+
+    let script_path = install.ue4ss_dir.join("Mods/RealFolderName/Scripts/main.lua");
+    fs::create_dir_all(script_path.parent().unwrap()).unwrap();
+    fs::write(&script_path, b"print('adopted lua')").unwrap();
+    let script_sha = sha256_file(&script_path).unwrap();
+
+    let mods_txt_path = install.ue4ss_dir.join("Mods/mods.txt");
+    let mut initial_mods_txt = ModsTxt::default();
+    initial_mods_txt.set_mod("RealFolderName", true);
+    initial_mods_txt.save(&mods_txt_path).unwrap();
+
+    let mut mod_entry = lua_mod("my-adopted-lua", "My Adopted Lua", ".", hex_hash('e'), true);
+    mod_entry.install_rules = vec![InstallRule {
+        from: ".".to_string(),
+        to: InstallTarget::Ue4ssMods,
+        enable_in_mods_txt: Some(true),
+    }];
+    mod_entry.expected_files = vec![ExpectedFile {
+        rel_path: "Binaries/Win64/ue4ss/Mods/RealFolderName/Scripts/main.lua".to_string(),
+        sha256: script_sha,
+    }];
+    let manifest = test_manifest(vec![mod_entry], false);
+
+    adopt_existing_mods(
+        &manifest,
+        &["my-adopted-lua".to_string()],
+        &install,
+        &layout,
+        &mut ledger,
+    )
+    .unwrap();
+
+    // Toggle OFF -> disables RealFolderName without creating phantom "my-adopted-lua : 0"
+    let off = set_local_mod_enabled(
+        &manifest,
+        "my-adopted-lua",
+        false,
+        &install,
+        &layout,
+        &mut ledger,
+    )
+    .unwrap();
+    assert_eq!(off.status, LocalModToggleStatus::Disabled);
+    assert!(!script_path.exists());
+    let mods_txt_off = ModsTxt::load_or_default(&mods_txt_path).unwrap();
+    assert_eq!(mods_txt_off.is_enabled("RealFolderName"), Some(false));
+    assert_eq!(
+        mods_txt_off.is_enabled("my-adopted-lua"),
+        None,
+        "must not write phantom mod_id entry to mods.txt on toggle off"
+    );
+
+    // Toggle ON -> re-enables RealFolderName without creating phantom "my-adopted-lua : 1"
+    let on = set_local_mod_enabled(
+        &manifest,
+        "my-adopted-lua",
+        true,
+        &install,
+        &layout,
+        &mut ledger,
+    )
+    .unwrap();
+    assert_eq!(on.status, LocalModToggleStatus::RestoredFromStaging);
+    assert!(script_path.is_file());
+    assert_eq!(fs::read(&script_path).unwrap(), b"print('adopted lua')");
+    let mods_txt_on = ModsTxt::load_or_default(&mods_txt_path).unwrap();
+    assert_eq!(mods_txt_on.is_enabled("RealFolderName"), Some(true));
+    assert_eq!(
+        mods_txt_on.is_enabled("my-adopted-lua"),
+        None,
+        "must not write phantom mod_id entry to mods.txt on toggle on"
+    );
+}

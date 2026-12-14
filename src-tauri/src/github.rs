@@ -1,4 +1,3 @@
-use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -8,7 +7,6 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, USER_AGENT};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::curator::{
@@ -18,6 +16,7 @@ use crate::curator::{
 use crate::ledger::{normalize_rel_path, DeploymentLedger};
 use crate::manifest::{validate_safe_rel_path, ManifestError, SquadPackManifest, SyncedConfig};
 use crate::platform::GameInstall;
+use crate::staging::sha256_bytes_hex;
 use crate::ue4ss_compat::Ue4ssCompatibilityReport;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -383,7 +382,7 @@ impl GitHubFetcher {
 
     pub async fn fetch_synced_config(&self, config: &SyncedConfig) -> Result<Vec<u8>, FetchError> {
         let bytes = self.fetch_raw_file(&config.repo_path).await?;
-        let actual = sha256_bytes(&bytes);
+        let actual = sha256_bytes_hex(&bytes);
         let expected = config.sha256.trim().to_ascii_lowercase();
         if actual != expected {
             return Err(FetchError::HashMismatch {
@@ -417,15 +416,6 @@ impl GitHubFetcher {
             status => Err(FetchError::HttpStatus { status, url }),
         }
     }
-}
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
