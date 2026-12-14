@@ -1,12 +1,10 @@
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::ledger::{normalize_rel_path, DeploymentLedger};
@@ -17,7 +15,7 @@ use crate::nexus::{
     nexus_file_page_url, NexusClient, NexusError, NexusModFile, NexusRateLimits,
 };
 use crate::platform::GameInstall;
-use crate::staging::{sha256_file, StagingError};
+use crate::staging::{sha256_bytes_hex, sha256_file, StagingError};
 use crate::ue4ss_compat::{evaluate_ue4ss_compatibility, Ue4ssCompatibilityReport};
 
 /// Default minimum remaining Nexus API quota (hourly or daily) required before
@@ -421,15 +419,6 @@ fn validate_manifest_rel_path(field: &str, path: &str) -> Result<(), CuratorErro
         ManifestError::UnsafePath { field, path } => CuratorError::UnsafePath { field, path },
         other => CuratorError::ManifestValidation(other),
     })
-}
-
-fn sha256_bytes_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
 }
 
 /// Validates and prepares all payloads for a **Squad Pack** export (Local Folder or

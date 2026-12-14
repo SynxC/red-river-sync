@@ -951,6 +951,7 @@ export const useAppStore = create<AppState>((set, get) => {
           ? {
               syncReport: snapshot.report,
               installedMods: snapshot.installed_mods,
+              locallyDisabledMods: snapshot.locally_disabled_mods ?? [],
               expectedMergeFingerprint: snapshot.expected_merge_fingerprint,
               vanillaMode: snapshot.report.vanilla_mode,
             }
@@ -2211,7 +2212,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (get().manifest) {
         await get().recomputeDiff();
       } else {
-        set({ installedMods: {}, syncReport: null });
+        set({ installedMods: {}, locallyDisabledMods: [], syncReport: null });
       }
       await Promise.all([
         get().refreshDirectoryStatus(),

@@ -240,49 +240,7 @@ where
         .map(|(rel_path, _)| rel_path.clone())
         .collect();
 
-    let mut deployed_files = Vec::new();
-    for rule in &mod_entry.install_rules {
-        let rule_files = match rule.to {
-            InstallTarget::PaksMods => deploy_pak_mod(
-                install,
-                layout,
-                &staged_dir,
-                Path::new(&rule.from),
-                PakTarget::PaksMods,
-                &mod_entry.id,
-                ledger,
-            )?,
-            InstallTarget::LogicMods => deploy_pak_mod(
-                install,
-                layout,
-                &staged_dir,
-                Path::new(&rule.from),
-                PakTarget::LogicMods,
-                &mod_entry.id,
-                ledger,
-            )?,
-            InstallTarget::Ue4ssMods => {
-                let folder_name = derive_lua_mod_folder_name(&rule.from, &mod_entry.id);
-                let enable = rule.enable_in_mods_txt.unwrap_or(mod_entry.enabled);
-                deploy_lua_mod(
-                    install,
-                    layout,
-                    &LuaModSpec {
-                        staged_dir: &staged_dir,
-                        from: Path::new(&rule.from),
-                        mod_folder_name: &folder_name,
-                        mod_id: &mod_entry.id,
-                        enable_in_mods_txt: enable,
-                    },
-                    ledger,
-                )?
-            }
-        };
-        deployed_files.extend(rule_files);
-    }
-
-    deployed_files.sort();
-    deployed_files.dedup();
+    let deployed_files = deploy_staged_mod_rules(mod_entry, &staged_dir, install, layout, ledger)?;
 
     let newly_deployed: HashSet<&str> = deployed_files.iter().map(String::as_str).collect();
     for old_rel in prior_mod_files {
@@ -440,7 +398,7 @@ pub fn ingest_existing_local_archives(
     let mut failed: Vec<LocalArchiveFailure> = Vec::new();
     let mut settled_ids: HashSet<String> = HashSet::new();
 
-    // 1. Check Staging Area archives cache (`archives/<expected_sha256>`).
+    // 1. Check local archives/ cache (`archives/<expected_sha256>`).
     let archives_dir = layout.archives_dir();
     for mod_entry in &queued_entries {
         let expected_sha = mod_entry.sha256.trim().to_ascii_lowercase();
@@ -455,21 +413,17 @@ pub fn ingest_existing_local_archives(
             continue;
         }
 
-        match ingest_matched_local_archive(&cached_path, &expected_sha, mod_entry, install, layout, sink) {
-            Ok(result) => {
-                settled_ids.insert(mod_entry.id.clone());
-                ingested.push(result);
-            }
-            Err(IntakeError::VanillaModeActive) => return Err(IntakeError::VanillaModeActive),
-            Err(err) => {
-                settled_ids.insert(mod_entry.id.clone());
-                failed.push(LocalArchiveFailure {
-                    mod_id: mod_entry.id.clone(),
-                    archive_path: cached_path.to_string_lossy().into_owned(),
-                    error: err.to_string(),
-                });
-            }
-        }
+        record_local_archive_intake(
+            &cached_path,
+            &expected_sha,
+            mod_entry,
+            install,
+            layout,
+            sink,
+            &mut settled_ids,
+            &mut ingested,
+            &mut failed,
+        )?;
     }
 
     // 2. Scan existing completed archives in the resolved Downloads directory.
@@ -515,30 +469,17 @@ pub fn ingest_existing_local_archives(
                     };
 
                     for mod_entry in matched_entries {
-                        match ingest_matched_local_archive(
+                        record_local_archive_intake(
                             &path,
                             &actual_sha,
                             mod_entry,
                             install,
                             layout,
                             sink,
-                        ) {
-                            Ok(result) => {
-                                settled_ids.insert(mod_entry.id.clone());
-                                ingested.push(result);
-                            }
-                            Err(IntakeError::VanillaModeActive) => {
-                                return Err(IntakeError::VanillaModeActive);
-                            }
-                            Err(err) => {
-                                settled_ids.insert(mod_entry.id.clone());
-                                failed.push(LocalArchiveFailure {
-                                    mod_id: mod_entry.id.clone(),
-                                    archive_path: path.to_string_lossy().into_owned(),
-                                    error: err.to_string(),
-                                });
-                            }
-                        }
+                            &mut settled_ids,
+                            &mut ingested,
+                            &mut failed,
+                        )?;
                     }
                 }
             }
@@ -618,6 +559,91 @@ fn ingest_matched_local_archive(
             Err(err)
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_local_archive_intake(
+    archive_path: &Path,
+    actual_sha256: &str,
+    mod_entry: &ModEntry,
+    install: &GameInstall,
+    layout: &AppDataLayout,
+    sink: &dyn ProgressSink,
+    settled_ids: &mut HashSet<String>,
+    ingested: &mut Vec<IntakeResult>,
+    failed: &mut Vec<LocalArchiveFailure>,
+) -> Result<(), IntakeError> {
+    match ingest_matched_local_archive(archive_path, actual_sha256, mod_entry, install, layout, sink)
+    {
+        Ok(result) => {
+            settled_ids.insert(mod_entry.id.clone());
+            ingested.push(result);
+            Ok(())
+        }
+        Err(IntakeError::VanillaModeActive) => Err(IntakeError::VanillaModeActive),
+        Err(err) => {
+            settled_ids.insert(mod_entry.id.clone());
+            failed.push(LocalArchiveFailure {
+                mod_id: mod_entry.id.clone(),
+                archive_path: archive_path.to_string_lossy().into_owned(),
+                error: err.to_string(),
+            });
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn deploy_staged_mod_rules(
+    mod_entry: &ModEntry,
+    staged_dir: &Path,
+    install: &GameInstall,
+    layout: &AppDataLayout,
+    ledger: &mut DeploymentLedger,
+) -> Result<Vec<String>, DeployError> {
+    let mut deployed_files = Vec::new();
+    for rule in &mod_entry.install_rules {
+        let rule_files = match rule.to {
+            InstallTarget::PaksMods => deploy_pak_mod(
+                install,
+                layout,
+                staged_dir,
+                Path::new(&rule.from),
+                PakTarget::PaksMods,
+                &mod_entry.id,
+                ledger,
+            )?,
+            InstallTarget::LogicMods => deploy_pak_mod(
+                install,
+                layout,
+                staged_dir,
+                Path::new(&rule.from),
+                PakTarget::LogicMods,
+                &mod_entry.id,
+                ledger,
+            )?,
+            InstallTarget::Ue4ssMods => {
+                let folder_name = derive_lua_mod_folder_name(&rule.from, &mod_entry.id);
+                let enable = rule.enable_in_mods_txt.unwrap_or(mod_entry.enabled);
+                deploy_lua_mod(
+                    install,
+                    layout,
+                    &LuaModSpec {
+                        staged_dir,
+                        from: Path::new(&rule.from),
+                        mod_folder_name: &folder_name,
+                        mod_id: &mod_entry.id,
+                        enable_in_mods_txt: enable,
+                    },
+                    ledger,
+                )?
+            }
+        };
+        deployed_files.extend(rule_files);
+    }
+
+    deployed_files.sort();
+    deployed_files.dedup();
+    Ok(deployed_files)
 }
 
 pub(crate) fn derive_lua_mod_folder_name(from: &str, fallback_mod_id: &str) -> String {

@@ -416,6 +416,7 @@ export interface GitHubPublishReadinessInput {
 export interface GitHubPublishReadiness {
   canPublish: boolean;
   reason: string | null;
+  needsSettings: boolean;
 }
 
 /**
@@ -426,12 +427,17 @@ export function getGitHubPublishReadiness(
   input: GitHubPublishReadinessInput,
 ): GitHubPublishReadiness {
   if (!input.hasManifest) {
-    return { canPublish: false, reason: "Load a Squad Pack manifest first." };
+    return {
+      canPublish: false,
+      reason: "Load a Squad Pack manifest first.",
+      needsSettings: false,
+    };
   }
   if (input.busy) {
     return {
       canPublish: false,
       reason: "Wait for the current export or publish to finish.",
+      needsSettings: false,
     };
   }
   if (input.hasUe4ssIncompatible) {
@@ -439,6 +445,7 @@ export function getGitHubPublishReadiness(
       canPublish: false,
       reason:
         "Resolve incompatible UE4SS Requirements before publishing to GitHub.",
+      needsSettings: false,
     };
   }
   const url = input.squadPackUrl?.trim() ?? "";
@@ -447,6 +454,7 @@ export function getGitHubPublishReadiness(
       canPublish: false,
       reason:
         "Configure a GitHub Squad Pack URL in Settings to publish directly.",
+      needsSettings: true,
     };
   }
   if (url === "sandbox://demo-pack") {
@@ -454,6 +462,7 @@ export function getGitHubPublishReadiness(
       canPublish: false,
       reason:
         "Direct GitHub publish is disabled for the local Dev Sandbox pack.",
+      needsSettings: true,
     };
   }
   if (!isPublishableGitHubUrl(url)) {
@@ -461,6 +470,7 @@ export function getGitHubPublishReadiness(
       canPublish: false,
       reason:
         "Squad Pack URL must be a valid github.com or raw.githubusercontent.com repository URL.",
+      needsSettings: true,
     };
   }
   if (!input.githubPat?.trim()) {
@@ -468,20 +478,23 @@ export function getGitHubPublishReadiness(
       canPublish: false,
       reason:
         "Add a GitHub PAT with fine-grained 'Contents: Read & Write' permission in Settings.",
+      needsSettings: true,
     };
   }
   if (!input.packVersion.trim()) {
     return {
       canPublish: false,
       reason: "Enter a Pack Version before publishing.",
+      needsSettings: false,
     };
   }
   if (!input.testedSteamBuildId.trim()) {
     return {
       canPublish: false,
       reason: "Enter a Tested Steam Build ID before publishing.",
+      needsSettings: false,
     };
   }
 
-  return { canPublish: true, reason: null };
+  return { canPublish: true, reason: null, needsSettings: false };
 }

@@ -370,6 +370,27 @@ fn measure_directory_files(dir: &Path) -> io::Result<(usize, u64)> {
     Ok((file_count, total_bytes))
 }
 
+fn clear_directory_contents(dir: &Path) -> Result<(usize, u64), MaintenanceError> {
+    if !dir.exists() {
+        return Ok((0, 0));
+    }
+
+    let (removed_files, freed_bytes) = if dir.is_dir() {
+        measure_directory_files(dir)?
+    } else {
+        let len = fs::metadata(dir)?.len();
+        (1, len)
+    };
+
+    if dir.is_dir() {
+        fs::remove_dir_all(dir)?;
+    } else {
+        fs::remove_file(dir)?;
+    }
+
+    Ok((removed_files, freed_bytes))
+}
+
 /// Deletes cached downloaded archives under `layout.archives_dir()` while keeping
 /// the **Deployment Ledger**, **Staging Area**, `settings.json`, and `backups/` intact.
 /// Refuses while **Vanilla Mode** is active.
@@ -382,23 +403,7 @@ pub fn clear_archive_cache_in_layout(
         return Err(MaintenanceError::VanillaModeActive);
     }
 
-    let archives_dir = layout.archives_dir();
-    if !archives_dir.exists() {
-        return Ok(ClearArchiveCacheReport::default());
-    }
-
-    let (removed_files, freed_bytes) = if archives_dir.is_dir() {
-        measure_directory_files(&archives_dir)?
-    } else {
-        let len = fs::metadata(&archives_dir)?.len();
-        (1, len)
-    };
-
-    if archives_dir.is_dir() {
-        fs::remove_dir_all(&archives_dir)?;
-    } else {
-        fs::remove_file(&archives_dir)?;
-    }
+    let (removed_files, freed_bytes) = clear_directory_contents(&layout.archives_dir())?;
 
     Ok(ClearArchiveCacheReport {
         removed_files,
@@ -426,22 +431,9 @@ pub fn reset_mod_tracking_in_layout(
         report.removed_ledger = true;
     }
 
-    let staged_root = layout.staged_root();
-    if staged_root.exists() {
-        let (removed_staged_files, freed_bytes) = if staged_root.is_dir() {
-            measure_directory_files(&staged_root)?
-        } else {
-            let len = fs::metadata(&staged_root)?.len();
-            (1, len)
-        };
-        if staged_root.is_dir() {
-            fs::remove_dir_all(&staged_root)?;
-        } else {
-            fs::remove_file(&staged_root)?;
-        }
-        report.removed_staged_files = removed_staged_files;
-        report.freed_bytes = freed_bytes;
-    }
+    let (removed_staged_files, freed_bytes) = clear_directory_contents(&layout.staged_root())?;
+    report.removed_staged_files = removed_staged_files;
+    report.freed_bytes = freed_bytes;
 
     Ok(report)
 }
